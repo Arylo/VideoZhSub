@@ -1,6 +1,6 @@
 """管线集合。
 
-两条**端到端**流程（每条有自己的 process()，入口都是拖放/命令行）：
+两条**端到端**流程（每条有自己的 process()，入口都是命令行）：
     standard.py   主流程：模型表里可用的翻译引擎全跑，再择优
     fast.py       快速模式（--fast）：Hy-MT3 + GalTransl + 随机 1，再复译最低 P10 行
     两条共用 steps.py（prepare → load_segments → clean → translate → write_outputs）

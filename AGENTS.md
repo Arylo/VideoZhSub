@@ -12,7 +12,13 @@
 - **commit message 必须先给我二次确认**：把要提交的文件范围和完整 message 打出来，我说 OK 才提交。
   格式（Conventional Commits v1.0.0、`type`/`scope`、正文写什么、提交前检查）见
   [docs/commit.md](docs/commit.md)。
-- 未经明确要求，不得执行任何改变仓库状态的操作：`git commit` / `git config user.*` / `git push` / `git reset` / `git update-ref` 等。
+- **`git add` 默认禁止**：任何时候都不要自己 add（包括「为了看 diff」「为了准备提交」），
+  只有我明确说「可以 add」才能做。
+- **`git commit` 确认后就可以做**：把文件范围和完整 message 贴出来，我说 OK 就直接提交，
+  不用再问第二次。
+- 其它改变仓库状态的操作要先经我同意：`git config user.*` / `git push` / `git reset` /
+  `git update-ref` 等。
+- **看差异只用只读命令**（`git status`、`git diff HEAD`）：不要为了比对/看 diff 而 `git add`。
 - 如果 git 缺提交身份，只告诉我该执行的命令，由我自己设。
 - 回退 / 撤销类操作同样要先给命令和影响范围，我确认后再执行。
 

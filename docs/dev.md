@@ -4,7 +4,7 @@
 
 ## 代码结构
 
-入口是 `cli/zhsub.py`（`zhsub.py` 只是转发壳，桌面 .bat 指它）。
+入口是 `cli/zhsub.py`（`zhsub.py` 只是转发壳）。
 上层依赖下层，**不反向**；每个目录的改动规则见各自的 `AGENTS.md`。
 
 ```
@@ -55,7 +55,7 @@ videosub/
 仓库根目录：
 
 ```
-zhsub.py            兼容入口（runpy → cli/zhsub.py；桌面 .bat 指向它）
+zhsub.py            兼容入口（runpy → cli/zhsub.py）
 cli/                所有命令行脚本与参数
 videosub/           真正的代码（见上）
 docs/               文档（本目录）

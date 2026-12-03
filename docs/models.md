@@ -66,7 +66,7 @@ python -m videosub.modelhub db fast --set hy_mt galtransl   :: 重设（其余�
 | 模式 | 引擎来源 |
 |---|---|
 | 标准 | `role LIKE '%translate%'` 且 `exists_=1 AND status='ok'`，顺序 = 表里的顺序（= 并列分数时的优先级） |
-| 快速 | 主力 = `is_fast=1`；再等权随机抽 1 个 → 另抽 1 个复译最低 P10 行 |
+| 快速 | 主力 = `is_fast=1`；再等权随机抽 1 个 → 另抽 1 个复译质量最差那 10% 的行 |
 | 清洗 | `role LIKE '%clean%'` 且本机可用，再与上面的翻译引擎取交集（`gemma3_4b` 只做顶替，不参与融合） |
 
 表里一个 `is_fast=1` 都没有时（默认就是这样），`--fast` 会**等权抽 2 个 + 再抽 1 个（共 3 路）**，

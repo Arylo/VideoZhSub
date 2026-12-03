@@ -204,7 +204,7 @@ def run(opts) -> int:
         return 0
 
     if not opts.files:
-        log("把视频文件（或包含视频的文件夹）拖到 .bat 上再松手，可一次拖多个。")
+        log("把视频文件（或包含视频的文件夹）作为参数传给它，可一次给多个。")
         log("命令行: python cli/zhsub.py <视频/文件夹...> "
             "[--both|--video-only|--no-translate|--redo|--recursive]")
         return 1

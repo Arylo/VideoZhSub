@@ -44,7 +44,7 @@ python cli/zhsub.py "D:\a.mp4" --no-memory     :: 不用翻译记忆库（每行
 |---|---|---|
 | 固定主力 | 模型表里 `is_fast=1` 且 `role` 含 `translate` 的那些 | 全量 |
 | 随机 ① | 从「本机可用、且不在主力里」的翻译引擎中**等权抽 1 个** | 全量 |
-| 随机 ② | 同上池子（去掉已用过的）**等权抽 1 个** | **复译「分数最低的 P10 行 + 还没合格译文的行」** |
+| 随机 ② | 同上池子（去掉已用过的）**等权抽 1 个** | **复译「质量最差那 10% 的行 + 还没合格译文的行」** |
 
 表里一个 `is_fast` 都没标（默认）时：**等权抽 2 个 + 再抽 1 个 → 3 路**，日志会提示去标。
 抽中的模型打在日志里：`快速模式: Hy-MT3 1.8B + GalTransl v4 4B + Qwen3-Swallow 8B（随机抽到 …）`。
@@ -60,7 +60,7 @@ python -m videosub.modelhub db fast --set hy_mt galtransl    :: 重设（其余�
 
 ```bat
 python cli/zhsub.py "D:\a.mp4" --polish cat_translate --polish-pct 5
-:: 目标 = 最低 P5 的行 + 尚未翻出的行
+:: 目标 = 质量最差那 5% 的行 + 尚未翻出的行
 ```
 
 ## 其它脚本
@@ -84,6 +84,19 @@ python cli/gen_env_example.py --check
 
 模型管理的完整命令（`list` / `verify` / `resolve` / `fetch` / `db`）见
 [模型清单与下载](models.md)。
+
+## 生成哪些文件
+
+| 文件 | 说明 | 默认 |
+|---|---|---|
+| `原名.<语种>.srt` | 原文字幕：`原名.ja.srt`、`原名.en.srt`…；语种识别不出来时叫 `原名.orig.srt` | ✅ |
+| `原名.zh.srt` | 中文字幕（带时间轴） | ✅ |
+| `原名.mp4` | 烧好中文字幕的成片（源文件已是 `.mp4` 时叫 `原名_中文字幕.mp4`） | 加 `--both` |
+
+- 源语言本来就是中文时不另存原文 srt（`原名.zh.srt` 就是原文）。
+- 目录里已经有 `原名.ja.srt` 这类原文字幕时，直接读它、跳过识别（这时用不到 ASR 模型）。
+- 不想保留原文 srt：改 `videosub/services/subtitles.py` 里 `keep_source_srt` 的默认值（没有配置项）。
+- 源文件不是 `.mp4` 时，成片统一叫 `原名.mp4`；同目录已有同名文件会被覆盖。
 
 ## 重新生成与覆盖策略
 

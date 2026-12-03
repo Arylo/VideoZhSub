@@ -21,11 +21,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fix-scores", action="store_true",
                     help="给记忆库里缺分的译文补 CometKiwi 分后退出")
     ap.add_argument("--polish", default="",
-                    help="再用一个引擎复译分数最低的 P<x> 行（如 --polish cat_translate）")
+                    help="再用一个引擎复译质量最差的那批行（比例见 --polish-pct，如 --polish cat_translate）")
     ap.add_argument("--polish-pct", type=float, default=10,
-                    help="--polish 复译的比例（默认 10 = 最低的 10%%）")
+                    help="--polish 复译的比例（默认 10 = 质量最差那 10%%）")
     ap.add_argument("--fast", action="store_true",
-                    help="快速模式：模型表主力 + 等权随机补位，再抽 1 路复译最低 P10 行")
+                    help="快速模式：模型表主力 + 等权随机补位，再抽 1 路复译质量最差那 10%% 的行")
     ap.add_argument("--engines", default="",
                     help="本次只用这几个引擎，逗号分隔（如 galtransl,hy_mt,qwen3,nllb）")
     ap.add_argument("--clean-work", action="store_true",
