@@ -1,0 +1,20 @@
+{
+  "name": "gemma4_e4b",
+  "label": "Gemma-4-E4B Heretic",
+  "roles": [
+    "translate"
+  ],
+  "repo": "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic-GGUF",
+  "files": [
+    "gemma-4-E4B-it-ultra-uncensored-heretic-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "gemma-4-E4B-*.gguf"
+  ],
+  "status": "disabled",
+  "note": "gemma4 架构这个 llama.cpp 版本还不支持（加载失败）",
+  "aliases": [
+    "e4b",
+    "gemma4"
+  ]
+}

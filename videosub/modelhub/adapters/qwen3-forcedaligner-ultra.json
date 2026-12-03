@@ -1,0 +1,19 @@
+{
+  "name": "aligner",
+  "label": "Qwen3 ForcedAligner (ultra)",
+  "roles": [
+    "align"
+  ],
+  "aliases": [
+    "asr_aligner"
+  ],
+  "repo": "cstr/qwen3-forced-aligner-ultra-GGUF",
+  "files": [
+    "qwen3-forced-aligner-ultra-f16.gguf"
+  ],
+  "pattern": [
+    "*forced-aligner*.gguf",
+    "*qwen3-fa*.gguf"
+  ],
+  "note": "文件名必须含 forced-aligner / qwen3-fa，CrispASR 靠它选 aligner 路径"
+}

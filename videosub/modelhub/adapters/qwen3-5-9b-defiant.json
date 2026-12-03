@@ -1,0 +1,18 @@
+{
+  "name": "qwen35_defiant",
+  "label": "Qwen3.5-9B Defiant",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "defiant",
+    "fable"
+  ],
+  "repo": "DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF",
+  "files": [
+    "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "Qwen3.5-9B-The-Defiant-*.gguf"
+  ]
+}

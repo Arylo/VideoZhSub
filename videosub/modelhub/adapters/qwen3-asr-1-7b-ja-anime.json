@@ -1,0 +1,17 @@
+{
+  "name": "asr",
+  "label": "Qwen3-ASR 1.7B (JA-anime)",
+  "roles": [
+    "asr"
+  ],
+  "aliases": [
+    "asr_model"
+  ],
+  "repo": "cstr/qwen3-asr-1.7b-ja-anime-GGUF",
+  "files": [
+    "qwen3-asr-1.7b-ja-anime-q4_k.gguf"
+  ],
+  "pattern": [
+    "qwen3-asr-*.gguf"
+  ]
+}

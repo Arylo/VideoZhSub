@@ -1,0 +1,19 @@
+{
+  "name": "elyza_heretic",
+  "label": "ELYZA-JP-8B Heretic",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "elyza",
+    "elyza8b"
+  ],
+  "repo": "mradermacher/Llama-3-ELYZA-JP-8B-Heretic-GGUF",
+  "files": [
+    "Llama-3-ELYZA-JP-8B-Heretic-Q4_K_M.gguf"
+  ],
+  "remote": "Llama-3-ELYZA-JP-8B-Heretic.Q4_K_M.gguf",
+  "pattern": [
+    "Llama-3-ELYZA-JP-8B-Heretic-*.gguf"
+  ]
+}

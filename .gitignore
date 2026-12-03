@@ -1,0 +1,84 @@
+# ---- Python 运行环境 ----
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+.conda/
+
+# ---- 缓存 / 工具产物 ----
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.cache/
+.cache-*/
+*.tmp
+*.temp
+*.log
+*.bak
+*.orig
+*.rej
+
+# ---- 本项目运行时产物（默认都在 %LOCALAPPDATA%\VideoZhSub，这里兜底） ----
+cache/
+work/
+argos/
+transcript.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+translate-memory.db*
+
+# ---- 模型权重（体积大，走 fetch_models.py / fetch_hy_mt3.py 下载） ----
+models/
+*.gguf
+*.ggml
+*.safetensors
+*.onnx
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.whl
+hf/
+
+# ---- 字幕 / 成片（输出在源视频旁边，防止误提交） ----
+*.srt
+*.vtt
+*.ass
+*.ssa
+*.lrc
+!**/*.sample.srt
+
+# ---- 本机私有配置（绝对路径 / 密钥不要进仓库） ----
+config.local.json
+config.json.bak
+*.secret.json
+.env
+.env.*
+!.env.example
+
+# ---- 编辑器 / 系统 ----
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.code-workspace
+*.swp
+*~
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+.DS_Store

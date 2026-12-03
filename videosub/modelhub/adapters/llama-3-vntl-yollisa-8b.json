@@ -1,0 +1,21 @@
+{
+  "name": "yollisa",
+  "label": "Llama-3 VNTL Yollisa 8B",
+  "roles": [
+    "translate"
+  ],
+  "repo": "mradermacher/Llama-3-VNTL-Yollisa-8B-GGUF",
+  "files": [
+    "Llama-3-VNTL-Yollisa-8B-Q4_K_M.gguf"
+  ],
+  "remote": "Llama-3-VNTL-Yollisa-8B.Q4_K_M.gguf",
+  "pattern": [
+    "Llama-3-VNTL-*.gguf"
+  ],
+  "status": "disabled",
+  "note": "只会输出英文（VNTL 模型以英/越为中心），做中文字幕用不上",
+  "aliases": [
+    "vntl",
+    "yollisa8b"
+  ]
+}

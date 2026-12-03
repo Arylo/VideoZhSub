@@ -1,0 +1,21 @@
+{
+  "name": "lfm25_heretic",
+  "label": "LFM2.5-8B-A1B abliterated",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "lfm",
+    "lfm2",
+    "lfm25"
+  ],
+  "repo": "mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-i1-GGUF",
+  "files": [
+    "Huihui-LFM2.5-8B-A1B-abliterated.i1-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "Huihui-LFM2.5-*.gguf"
+  ],
+  "status": "disabled",
+  "note": "thinking 模型（先输出 <think> 推理），逐行字幕不划算且拿不到译文"
+}

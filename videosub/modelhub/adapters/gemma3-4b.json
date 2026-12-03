@@ -1,0 +1,22 @@
+{
+  "name": "gemma3_4b",
+  "label": "Gemma3-4B",
+  "roles": [
+    "translate",
+    "clean"
+  ],
+  "aliases": [
+    "clean_gemma",
+    "gemma3-4b",
+    "gemma34b",
+    "gemma3_clean"
+  ],
+  "repo": "unsloth/gemma-3-4b-it-GGUF",
+  "files": [
+    "gemma-3-4b-it-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "gemma-3-4b-it-*.gguf"
+  ],
+  "note": "4B 通用模型：既能翻译也能清洗；TranslateGemma 缺文件时也用它顶替"
+}

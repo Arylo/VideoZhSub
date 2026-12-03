@@ -1,0 +1,20 @@
+{
+  "name": "qwen3_jp_unc",
+  "label": "Qwen3-8B JP-Uncensored",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "jp_unc",
+    "jpunc",
+    "unc",
+    "uncensored"
+  ],
+  "repo": "ryo559/Qwen3-8B-JP-Uncensored-GGUF",
+  "files": [
+    "qwen3-8b-jp-uncensored-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "qwen3-8b-jp-uncensored-*.gguf"
+  ]
+}

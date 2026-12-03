@@ -1,0 +1,19 @@
+{
+  "name": "qwen3_swallow",
+  "label": "Qwen3-Swallow 8B",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "swallow",
+    "swallow8b"
+  ],
+  "repo": "mradermacher/Qwen3-Swallow-8B-RL-v0.2-heretic-GGUF",
+  "files": [
+    "Qwen3-Swallow-8B-RL-v0.2-heretic-Q4_K_M.gguf"
+  ],
+  "remote": "Qwen3-Swallow-8B-RL-v0.2-heretic.Q4_K_M.gguf",
+  "pattern": [
+    "Qwen3-Swallow-*.gguf"
+  ]
+}

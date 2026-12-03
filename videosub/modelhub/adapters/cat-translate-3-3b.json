@@ -1,0 +1,25 @@
+{
+  "name": "cat_translate",
+  "label": "CAT-Translate 3.3B",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "cat",
+    "cat33",
+    "cat_translate_3.3b"
+  ],
+  "repo": "mradermacher/CAT-Translate-3.3b-beta-GGUF",
+  "files": [
+    "CAT-Translate-3.3b-Q4_K_M.gguf"
+  ],
+  "remote": "CAT-Translate-3.3b-beta.Q4_K_M.gguf",
+  "pattern": [
+    "CAT-Translate-*.gguf"
+  ],
+  "note": "要专用单句 prompt（见本文件 prompt 字段）",
+  "prompt": {
+    "mode": "single",
+    "template": "Translate the following {src_en} text into {tgt_en}.\n\n {src_text}"
+  }
+}

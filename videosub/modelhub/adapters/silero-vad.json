@@ -1,0 +1,20 @@
+{
+  "name": "vad",
+  "label": "Silero VAD",
+  "roles": [
+    "vad"
+  ],
+  "repo": "cstr/silero-vad-GGUF",
+  "files": [
+    "ggml-silero-v6.3.0.bin"
+  ],
+  "pattern": [
+    "ggml-silero-v*.bin"
+  ],
+  "options": {
+    "threshold": 0.35,
+    "min_silence_ms": 500,
+    "pad_ms": 300,
+    "merge_gap_ms": 1500
+  }
+}

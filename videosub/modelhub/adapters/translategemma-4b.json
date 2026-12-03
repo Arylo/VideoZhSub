@@ -1,0 +1,24 @@
+{
+  "name": "translategemma",
+  "label": "TranslateGemma 4B",
+  "roles": [
+    "translate",
+    "clean"
+  ],
+  "aliases": [
+    "gemma",
+    "gemma3",
+    "gemma_t",
+    "tgemma",
+    "translategemma4b"
+  ],
+  "repo": "bullerwins/translategemma-4b-it-GGUF",
+  "files": [
+    "translategemma-4b-it-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "translategemma-*-Q4_K_M.gguf",
+    "translategemma-*.gguf"
+  ],
+  "fallback": "gemma3_4b"
+}

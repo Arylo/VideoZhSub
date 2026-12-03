@@ -1,0 +1,20 @@
+{
+  "name": "rinna",
+  "label": "Rinna 3.6B",
+  "roles": [
+    "translate"
+  ],
+  "repo": "mmnga/rinna-japanese-gpt-neox-3.6b-instruction-ppo-gguf",
+  "files": [
+    "rinna-3.6b-instruction-ppo-q4_0.gguf"
+  ],
+  "pattern": [
+    "rinna-*.gguf"
+  ],
+  "status": "disabled",
+  "note": "gpt-neox 架构加载失败（llama_model_load_from_file）",
+  "aliases": [
+    "rinna-3.6b",
+    "rinna36"
+  ]
+}

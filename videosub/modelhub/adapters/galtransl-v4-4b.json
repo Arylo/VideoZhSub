@@ -1,0 +1,20 @@
+{
+  "name": "galtransl",
+  "label": "GalTransl v4 4B",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "gal",
+    "galtransl4b",
+    "galtransl_v4",
+    "sakura_llm"
+  ],
+  "repo": "SakuraLLM/GalTransl-v4-4B-2601",
+  "files": [
+    "Galtransl-v4-4B-2601-Q5_K_S.gguf"
+  ],
+  "pattern": [
+    "Galtransl-v4-*.gguf"
+  ]
+}

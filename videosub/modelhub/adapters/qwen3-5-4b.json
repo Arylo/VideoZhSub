@@ -1,0 +1,22 @@
+{
+  "name": "qwen3",
+  "label": "Qwen3.5-4B",
+  "roles": [
+    "translate",
+    "clean"
+  ],
+  "aliases": [
+    "llm",
+    "qwen",
+    "qwen35",
+    "qwen3_1.7b"
+  ],
+  "repo": "unsloth/Qwen3.5-4B-GGUF",
+  "files": [
+    "Qwen3.5-4B-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "Qwen3.5-4B-*.gguf"
+  ],
+  "note": "清洗第二路也用它（llm.clean_models.qwen3）"
+}

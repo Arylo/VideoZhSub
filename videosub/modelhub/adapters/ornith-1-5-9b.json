@@ -1,0 +1,19 @@
+{
+  "name": "ornith_unc",
+  "label": "Ornith-1.5-9B",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "ornith",
+    "ornith15"
+  ],
+  "repo": "mradermacher/Ornith-1.5-9B-uncensored-GGUF",
+  "files": [
+    "Ornith-1.5-9B-uncensored-Q4_K_M.gguf"
+  ],
+  "remote": "Ornith-1.5-9B-uncensored.Q4_K_M.gguf",
+  "pattern": [
+    "Ornith-1.5-9B-*.gguf"
+  ]
+}

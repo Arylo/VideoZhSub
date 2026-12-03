@@ -1,0 +1,23 @@
+{
+  "name": "cometkiwi",
+  "label": "CometKiwi (wmt22)",
+  "roles": [
+    "score"
+  ],
+  "kind": "dir",
+  "repo": "ben-xl8/wmt22-cometkiwi-da",
+  "files": [
+    "wmt22-cometkiwi-da"
+  ],
+  "pattern": [
+    "wmt22-cometkiwi-*"
+  ],
+  "markers": [
+    "checkpoints/model.ckpt"
+  ],
+  "local_file": "checkpoints/model.ckpt",
+  "options": {
+    "batch_size": 8,
+    "resident": true
+  }
+}

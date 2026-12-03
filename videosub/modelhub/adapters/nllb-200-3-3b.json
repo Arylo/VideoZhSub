@@ -1,0 +1,24 @@
+{
+  "name": "nllb",
+  "label": "NLLB-200 3.3B",
+  "roles": [
+    "translate"
+  ],
+  "kind": "dir",
+  "repo": "facebook/nllb-200-3.3B",
+  "files": [
+    "nllb-200-3.3B"
+  ],
+  "pattern": [
+    "nllb-200-*"
+  ],
+  "markers": [
+    "pytorch_model.bin",
+    "pytorch_model-*.bin",
+    "model-*.safetensors"
+  ],
+  "options": {
+    "batch_size": 4
+  },
+  "runner": "nllb"
+}

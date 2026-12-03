@@ -1,0 +1,19 @@
+{
+  "name": "qwen3_jp_nsfw",
+  "label": "Qwen3-8B NSFW-JP",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "nsfw",
+    "qwen3_nsfw"
+  ],
+  "repo": "mradermacher/Qwen3-8B-NSFW-JP-GGUF",
+  "files": [
+    "Qwen3-8B-NSFW-JP-Q4_K_M.gguf"
+  ],
+  "remote": "Qwen3-8B-NSFW-JP.Q4_K_M.gguf",
+  "pattern": [
+    "Qwen3-8B-NSFW-JP-*.gguf"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "hy_mt",
+  "label": "Hy-MT3 1.8B",
+  "roles": [
+    "translate"
+  ],
+  "aliases": [
+    "hunyuan",
+    "hunyuan_mt",
+    "hunyuanmt",
+    "hy",
+    "hy_mt3",
+    "hymt"
+  ],
+  "repo": "tencent/Hy-MT3-1.8B",
+  "files": [
+    "Hy-MT3-1.8B-Q4_K_M.gguf"
+  ],
+  "pattern": [
+    "Hy-MT3-*.gguf"
+  ],
+  "note": "官方只发 safetensors，用 convert.py（下载 → F16 → Q4_K_M）"
+}
