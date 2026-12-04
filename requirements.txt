@@ -1,7 +1,8 @@
-# 运行时（CrispASR）：装官方 release 的 Windows Vulkan wheel
-#   https://github.com/CrispStrobe/CrispASR/releases/latest
-#   crispasr-<ver>+vulkan-py3-none-win_amd64.whl
-crispasr==0.8.55+vulkan
+# 运行时（CrispASR）：版本锁 0.8.55，构建按平台分流
+#   Windows 安装时指定提供 +vulkan 构建的源，下载来源不在此固定
+#   其它平台用 PyPI wheel（macOS arm64 即 Metal 构建）
+crispasr==0.8.55+vulkan ; sys_platform == "win32"
+crispasr==0.8.55 ; sys_platform != "win32"
 numpy
 
 # 翻译 / 打分
@@ -10,7 +11,8 @@ transformers<5
 sentencepiece
 # unbabel-comet 依赖 pkg_resources，setuptools>=81 已移除
 setuptools<81
-unbabel-comet
+# 锁版本：裸 unbabel-comet 会退到 0.0.7，连带 test-tube==0.7.4 构建失败
+unbabel-comet==2.2.7
 entmax
 zhconv
 huggingface_hub
