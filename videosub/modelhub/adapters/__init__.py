@@ -18,8 +18,8 @@ from functools import lru_cache
 
 from .. import catalog
 from .base import Adapter
-from .roles import (ASRAdapter, AlignAdapter, CometAdapter, ConvertAdapter,
-                    GGUFAdapter, ManualAdapter, NLLBAdapter, VadAdapter)
+from .roles import (ASRAdapter, AlignAdapter, CometAdapter, GGUFAdapter,
+                    ManualAdapter, NLLBAdapter, VadAdapter)
 
 # role 缺适配器文件时的兜底实现
 DEFAULT_BY_ROLE = {
@@ -31,7 +31,7 @@ DEFAULT_BY_ROLE = {
     "clean": GGUFAdapter,
 }
 
-__all__ = ["Adapter", "GGUFAdapter", "ConvertAdapter", "ManualAdapter", "ASRAdapter",
+__all__ = ["Adapter", "GGUFAdapter", "ManualAdapter", "ASRAdapter",
            "AlignAdapter", "VadAdapter", "NLLBAdapter", "CometAdapter",
            "get", "load", "call", "fetch", "all_names", "missing_files"]
 

@@ -12,9 +12,9 @@
 | 用哪些翻译引擎 | 不用改：模型表里 `role` 含 `translate` 且本机有文件的都跑；临时换用 `--engines hy_mt,galtransl` |
 | 某个引擎的参数 / prompt（NLLB 批量、CAT 单句 prompt、CometKiwi 批量/常驻、VAD 阈值） | 该模型的 `videosub/modelhub/adapters/<模型>.json` 的 `options` / `prompt` |
 | 某个模型不能用 / 想临时停用 | 同一个 json 里 `"status": "disabled"`，再 `python -m videosub.modelhub db sync` |
-| 用某个具体的 gguf 文件 | 放进 `%ZHSUB_HOME%\models`，文件名符合该模型的 `pattern`（`adapters/*.json`） |
-| 识别后端、切块、GPU 开关 | 代码默认值（`videosub/utils/audio.py`、`videosub/modelhub/adapters/silero-vad.json`）；确实要改就改代码/适配器 |
-| 字幕字体、每行字数、双语 | `videosub/services/subtitles.py` 的默认参数 |
+| 用某个具体的 gguf 文件 | 放进 `<ZHSUB_HOME>/models`，文件名符合该模型的 `pattern`（`adapters/*.json`） |
+| 识别后端、切块、GPU 开关 | 代码默认值（`videosub/services/asr.py` 的 `default_backend()`、`videosub/utils/audio.py`、`silero-vad.json`）；确实要改就改代码/适配器 |
+| 字幕字体、每行字数、双语 | `videosub/services/subtitles.py` 的默认参数（字体走 `env.font_family()`：macOS 思源黑体，Windows 雅黑） |
 | 数据目录、ffmpeg 在哪、HF 缓存/镜像 | `.env`（下表） |
 
 ## 代码默认值在哪（这些**没有**配置项）
@@ -31,7 +31,7 @@
 | 清洗开关与融合策略（strict / loose / majority） | `pipelines/clean.py` 的 `run_cleanups()` |
 | 择优方式 / 是否重译 / 目标语种 / 双语字幕 | `pipelines/translate.py`、`pipelines/steps.py` 的 `translate()` / `write_outputs()` |
 | 字幕字号、行数、边距、是否留原文 | `services/subtitles.py` 的 `geometry()` / `write_source_srt()` |
-| 烧字幕编码器 / CRF / 预设 / 音频码率 | `services/media.py` 的 `burn()` |
+| 烧字幕编码器 / CRF / 预设 / 音频码率 / 字体目录 | `services/media.py` 的 `burn()`（macOS 默认 `libx264` + `assets/fonts`，Windows 默认 `h264_amf`） |
 | 跑完是否留着 `work/` 目录 | `pipelines/steps.py` 的 `keep_work` 默认值 |
 
 > 反向来看：**真正能从外部改**的只有 `.env`（下表）、`--xx` 命令行参数、
@@ -44,29 +44,35 @@
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `ZHSUB_HOME` | %LOCALAPPDATA%\VideoZhSub | 数据根目录；models / cache / work 是它下面的固定子目录，不单独设变量 |
-| `ZHSUB_FFMPEG` | 无（必填） | ffmpeg.exe；也认通用的 `FFMPEG_PATH` |
-| `ZHSUB_FFPROBE` | ffmpeg 同目录 → PATH | ffprobe.exe；也认通用的 `FFPROBE_PATH` |
-| `ZHSUB_FFMPEG_DIR` | 无 | 只给目录也行：自动找 ffbin-*/win32 |
-| `HF_HOME` | %ZHSUB_HOME%\models\hf | HuggingFace 缓存（CometKiwi / NLLB 用） |
+| `ZHSUB_HOME` | Windows: %LOCALAPPDATA%\VideoZhSub；macOS: ~/Library/Application Support/VideoZhSub | 数据根目录；不写就用上面的平台默认值，models / cache / work 是它下面的固定子目录，不单独设变量 |
+| `ZHSUB_FFMPEG` | PATH 自动找（Windows 常见 C:\ffmpeg\bin\ffmpeg.exe） | ffmpeg 可执行文件；不写就按 ZHSUB_FFMPEG_DIR / 仓库内 bin / PATH 顺序找，也认 FFMPEG_PATH |
+| `ZHSUB_FFPROBE` | ffmpeg 同目录 → PATH | ffprobe 可执行文件；也认 FFPROBE_PATH |
+| `ZHSUB_FFMPEG_DIR` | 无 | 只给目录也行：自动找 ffbin-*（Windows 还认 win32） |
+| `HF_HOME` | ZHSUB_HOME/models/hf | HuggingFace 缓存（CometKiwi / NLLB 用） |
 | `HF_ENDPOINT` | 官方地址 | 下载镜像（cli/fetch_models.py 默认用镜像） |
 | `HF_HUB_ENABLE_HF_TRANSFER` | 1（fetch_models 设） | 多线程下载，需要 hf_transfer；出问题就设 0 |
 | `HF_HUB_OFFLINE` | 1（prepare_hf_env 设） | 断网也不去问 HuggingFace |
 | `TRANSFORMERS_OFFLINE` | 1（同上） | 同上 |
 | `TRANSFORMERS_VERBOSITY` | critical | 压掉 transformers 的噪声日志 |
-| `GGML_VK_DISABLE_COOPMAT` | 1（走 Vulkan 时） | 核显开 coopmat 可能直接崩，别设成 0 |
+| `GGML_VK_DISABLE_COOPMAT` | 1（走 Vulkan 时） | 部分 AMD 核显（RDNA3）开 coopmat 会崩，别设成 0；Metal 不读这个 |
 
 ## `.env` 示例
 
 ```ini
 # 数据目录不填就用默认值（见上表；models/cache/work 都是它的子目录）
-#ZHSUB_HOME=D:/VideoZhSub
-ZHSUB_FFMPEG=C:/ffmpeg/bin/ffmpeg.exe          # ← 必填
+#ZHSUB_HOME=~/VideoZhSub
+# ffmpeg 在 PATH 里就整段不用写；不在 PATH 才给绝对路径
+# macOS
+#ZHSUB_FFMPEG=/opt/homebrew/bin/ffmpeg
+#ZHSUB_FFPROBE=/opt/homebrew/bin/ffprobe
+# Windows
+#ZHSUB_FFMPEG=C:/ffmpeg/bin/ffmpeg.exe
 #ZHSUB_FFPROBE=C:/ffmpeg/bin/ffprobe.exe        # 不填就去 ffmpeg 同目录找
 ```
 
 取值顺序：**已存在的系统环境变量 > 仓库根的 `.env` > 代码默认值**。
-路径支持 `%LOCALAPPDATA%` / `${ZHSUB_HOME}` 这类展开（统一由 `videosub/utils/env.py` 处理）。
+路径支持 `%LOCALAPPDATA%` / `%ZHSUB_HOME%` / `${ZHSUB_HOME}` 这类展开（统一由 `videosub/utils/env.py`
+处理，POSIX 上的 `%VAR%` 也会展开）。
 
 ## 数据放在哪
 

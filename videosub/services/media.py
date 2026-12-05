@@ -7,6 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from videosub.utils import env
 from videosub.utils.util import fmt_dur, log
 
 def run_quiet(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
@@ -19,7 +20,11 @@ def probe(ffprobe: str, src: Path) -> dict:
                     "-show_format", "-show_streams", str(src)])
     if cp.returncode != 0:
         raise SystemExit(f"[错误] ffprobe 打不开该文件:\n{cp.stdout.strip()[:600]}")
-    data = json.loads(cp.stdout or "{}")
+    try:
+        data = json.loads(cp.stdout or "{}")
+    except ValueError:
+        raise SystemExit("[错误] ffprobe 返回的不是 JSON：\n"
+                         + (cp.stdout or "").strip()[:600]) from None
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"
                   and s.get("disposition", {}).get("attached_pic", 0) != 1), None)
@@ -28,9 +33,9 @@ def probe(ffprobe: str, src: Path) -> dict:
         raise SystemExit("[错误] 这个文件里没有视频轨。")
     duration = 0.0
     for value in (data.get("format", {}).get("duration"),
-                  video.get("duration"), audio.get("duration") if audio else None):
+                  video.get("duration"), (audio or {}).get("duration")):
         try:
-            duration = float(value)
+            duration = float(str(value))
             if duration > 0:
                 break
         except (TypeError, ValueError):
@@ -103,20 +108,64 @@ def run_with_progress(cmd: list[str], cwd: str, total: float, label: str) -> sub
 
 COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac", "opus", "flac"}
 
+# ass=...:fontsdir=... 的属性值要过两层解析，所以转义分两轮、且顺序不能换：
+#   第一轮 _GRAPH_SPECIAL：filtergraph 层的特殊字符，各加一层反斜杠；
+#   第二轮 _OPTION_SPECIAL：filter 选项层的特殊字符，再加一层（含第一轮刚加的
+#   反斜杠），所以 ' 最后是三个反斜杠、\ 是四个——测试 AssFilterEscaping 钉住。
+_GRAPH_SPECIAL = "\\':"
+_OPTION_SPECIAL = "\\'[],; "
+
+def _filter_escape(path: str) -> str:
+    """先转义滤镜选项，再转义 filtergraph；subprocess 不经过 shell。"""
+    for special in (_GRAPH_SPECIAL, _OPTION_SPECIAL):
+        path = "".join("\\" + ch if ch in special else ch for ch in path)
+    return path
+
+def default_encoder() -> str:
+    """烧字幕的默认编码器：macOS 用 libx264，保持 H.264 软件编码；
+
+    Windows 保留原来的 AMF 硬编优先、失败回落 libx264。
+    """
+    return "libx264" if env.IS_MACOS else "h264_amf"
+
+
+def _ass_filter(ass_name: str, cfg: dict) -> str:
+    """`ass=<name>[:fontsdir=<dir>]`。
+
+    字体目录是**显式**要求的（macOS 默认仓库内思源黑体）：缺了就该报错，
+    而不是静默回落到系统字体——那样只会渲出一片方框。
+    """
+    vcfg = cfg.get("video", {})
+    # macOS 默认用仓库里的思源黑体；Windows 不配置就完全保持原行为（系统字体）。
+    fonts_dir = vcfg.get("fonts_dir") or (str(env.FONT_DIR) if env.IS_MACOS else None)
+    out = f"ass={_filter_escape(Path(ass_name).name)}"
+    if not fonts_dir:
+        return out
+    # 配置里可能写的是 ~/.fonts 或 <ZHSUB_HOME>/fonts，先展开了再判存在。
+    fonts_dir = env.expand(str(fonts_dir))
+    if not Path(fonts_dir).is_dir():
+        raise SystemExit(f"[错误] 字体目录不存在: {fonts_dir}")
+    if env.IS_MACOS and not vcfg.get("fonts_dir"):
+        font = Path(fonts_dir) / "SourceHanSansSC-Regular.otf"
+        if not font.is_file():
+            raise SystemExit(f"[错误] 默认字体不存在: {font}")
+    return f"{out}:fontsdir={_filter_escape(fonts_dir)}"
+
 
 def burn(ffmpeg: str, src: Path, ass_name: str, out: Path, info: dict, cfg: dict) -> None:
     vcfg = cfg.get("video", {})
     qp = int(vcfg.get("qp", 20))
     crf = int(vcfg.get("crf", 20))
     preset = str(vcfg.get("preset", "medium"))
-    encoder = str(vcfg.get("encoder", "h264_amf"))
+    encoder = str(vcfg.get("encoder") or default_encoder())
     fallback = str(vcfg.get("fallback_encoder", "libx264"))
     workdir = str(Path(ass_name).parent)
+    sub_filter = _ass_filter(ass_name, cfg)
 
     def build(enc: str) -> list[str]:
         cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(src),
                "-map", "0:v:0", "-map", "0:a:0?",
-               "-vf", f"ass={Path(ass_name).name}"]
+               "-vf", sub_filter]
         if enc == "h264_amf":
             cmd += ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp",
                     "-qp_i", str(qp), "-qp_p", str(qp)]

@@ -4,7 +4,7 @@
 
 ## 翻译记忆库（SQLite）
 
-同一句原文只翻一次。库在 `%ZHSUB_HOME%\cache\zhsub.db`（WAL；模型表和它在同一个文件里，见 [模型清单](models.md)），
+同一句原文只翻一次。库在 `<ZHSUB_HOME>/cache/zhsub.db`（WAL；模型表和它在同一个文件里，见 [模型清单](models.md)），
 `ZHSUB_HOME` 见 `.env`（默认值见 [配置](config.md)）。
 
 | 表 | 内容 |

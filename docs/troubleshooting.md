@@ -25,7 +25,7 @@
 
 ## ⚠️ Vulkan 上的一个坑（已绕过）
 
-Radeon 780M（RDNA3，gfx1103）在 Vulkan 下走 **coopmat** 路径会让进程直接
+部分 AMD RDNA3 核显在 Vulkan 下走 **coopmat** 路径会让进程直接
 `0xC0000409` 崩溃（加载模型后无声退出，Python 都来不及抛异常）。逐项二分的结果：
 
 | 组合 | 结果 |
@@ -35,7 +35,40 @@ Radeon 780M（RDNA3，gfx1103）在 Vulkan 下走 **coopmat** 路径会让进程
 | `GGML_VK_DISABLE_COOPMAT2=1` / `DISABLE_F16=1` | ❌ crash |
 | **`GGML_VK_DISABLE_COOPMAT=1`** | ✅ 正常 |
 
-`asr_crisp.gpu_backend()` 和 `llm_local.LocalLLM` 都会自动 `setdefault` 这个变量。
+`asr_crisp.gpu_backend()` 和 `llm_local.LocalLLM` 都会自动 `setdefault` 这个变量
+（只在走 Vulkan 时设，macOS 的 Metal 不读它）。
+
+## macOS（Apple Silicon）
+
+macOS 上没有 Vulkan：crispasr 走 **Metal**（日志里是
+`crispasr_init_gpu_backend: using preferred GPU backend: MTL0`，后面的设备名才是真后端证据），
+烧字幕默认 **libx264**（`services/media.py: default_encoder()`），不碰 AMF。
+
+- **字体**：libass 在 macOS 上走 CoreText，不是 fontconfig。`PingFang SC` 这类系统族名在
+  libass 里取不到字形（逐字报 `Glyph 0xXXXX not found`、`failed to find any fallback`，
+  最后渲出一片方框），所以默认用仓库自带的思源黑体：
+  `assets/fonts/SourceHanSansSC-Regular.otf`（Adobe 2.005R，OFL 1.1，见同目录 LICENSE）。
+  `media.burn()` 会自动给 `ass` 滤镜加 `:fontsdir=<仓库>/assets/fonts`；
+  **目录没了会直接报错**，不会静默回落系统字体。
+  自检：`ffmpeg -loglevel info ...` 里出现
+  `fontselect: (Source Han Sans SC, 400, 0) -> SourceHanSansSC-Regular` 才对。
+- **ffmpeg**：`brew install ffmpeg` 的包已带 `libass` / `libx264`；`ffmpeg -filters | grep -w ass`
+  查不到就是装错了包。路径在 `PATH` 里就不必写进 `.env`。
+- **CometKiwi**：`comet==2.2.7` 的 `predict()` 在 MPS 可用时会给 DataLoader 传
+  `multiprocessing_context="fork"`，而 `num_workers` 默认是 `2*gpus`（CPU 打分时就是 0），
+  于是抛 `ValueError: multiprocessing_context can only be used with multi-process loading`。
+  适配层显式传 `num_workers=1` 绕开（分数与原来一致）；`gpus=None` 那条路在 2.2.7 里
+  必然 `TypeError: '>' not supported between instances of 'NoneType' and 'int'`，已不再尝试。
+- **数据目录**：默认 `~/Library/Application Support/VideoZhSub`（macOS 惯例），
+  想换就设 `ZHSUB_HOME`；`models` / `cache` / `work` 都是它下面的固定子目录。
+
+## 路径与分段日志
+
+- **Windows 路径分隔符**：`env.expand('%ZHSUB_HOME%/models')` 只展开变量，结果可能是
+  `C:\…\VideoZhSub/models`。此次 Windows 验收确认这是既有行为，不影响路径解析；
+  需要规范化路径时用 `env.normalize()`。
+- **段数口径**：`识别完成: N 段（对齐前）` 是 ASR 原始分段（每块可能多段），
+  `[校对] 重建 M 段 (原 N 段)` 是按标点/停顿重建后的字幕段，M ≠ N 属正常。
 
 ## 已知限制
 

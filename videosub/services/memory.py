@@ -10,13 +10,12 @@
     * 只有「这个模型还没翻过这一行」时才真的调模型，调完补一次打分；
     * 模型之间谁翻得好，由 best/score 直接看出来（也算一种互评）。
 
-位置默认：``%ZHSUB_HOME%\\cache\\zhsub.db``（和模型表是同一个库，见 services/db_file.py）
+位置默认：``<ZHSUB_HOME>/cache/zhsub.db``（和模型表是同一个库，见 services/db_file.py）
 """
 
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import sqlite3
 import time
@@ -67,9 +66,9 @@ class Memory(Store):
         super().__init__(Path(path) if path else default_path(), soft=True)
         if enabled and self.conn is not None:
             try:
-                self.conn.execute("PRAGMA synchronous=NORMAL")
+                self.db.execute("PRAGMA synchronous=NORMAL")
                 self._migrate()
-                self.conn.commit()
+                self.db.commit()
             except sqlite3.Error:
                 self.conn = None
                 self.enabled = False
@@ -83,27 +82,27 @@ class Memory(Store):
         0 → 2：tr 补 `sec` 列 + 分数口径 0~1 改成 0~100。
         """
         try:
-            version = int(self.conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+            version = int(self.db.execute("PRAGMA user_version").fetchone()[0] or 0)
         except sqlite3.Error:
             return
         if version >= db_schema.VERSION:
             return
         try:
-            cols = {row[1] for row in self.conn.execute("PRAGMA table_info(tr)")}
+            cols = {row[1] for row in self.db.execute("PRAGMA table_info(tr)")}
             if "sec" not in cols:
-                self.conn.execute("ALTER TABLE tr ADD COLUMN sec REAL")
+                self.db.execute("ALTER TABLE tr ADD COLUMN sec REAL")
         except sqlite3.Error:
             pass
         try:
             # CometKiwi 原始分 0~1，库里统一存 0~100
             for table in ("tr", "best"):
-                self.conn.execute(
+                self.db.execute(
                     f"UPDATE {table} SET score = ROUND(score * 100, 4) "
                     f"WHERE score IS NOT NULL AND score <= 1.0")
         except sqlite3.Error:
             pass
         try:                       # PRAGMA 不能参数化；VERSION 是模块常量，不涉及外部输入
-            self.conn.execute(f"PRAGMA user_version = {int(db_schema.VERSION)}")
+            self.db.execute(f"PRAGMA user_version = {int(db_schema.VERSION)}")
         except sqlite3.Error:
             pass
 
@@ -118,7 +117,7 @@ class Memory(Store):
         try:
             for chunk in _chunks(list(dict.fromkeys(keys))):
                 marks = ",".join("?" * len(chunk))
-                for key, line_id in self.conn.execute(
+                for key, line_id in self.db.execute(
                         f"SELECT key, id FROM line WHERE key IN ({marks})", chunk):
                     line_ids[key] = line_id
             tr_map, best_map = self._tr_and_best(sorted(set(line_ids.values())))
@@ -139,12 +138,12 @@ class Memory(Store):
         best_map: dict[int, dict] = {}
         for chunk in _chunks(line_ids):
             marks = ",".join("?" * len(chunk))
-            for lid, engine, model, text, score, sec in self.conn.execute(
+            for lid, engine, model, text, score, sec in self.db.execute(
                     f"SELECT line_id, engine, model, text, score, sec FROM tr "
                     f"WHERE line_id IN ({marks})", chunk):
                 tr_map.setdefault(lid, {})[engine] = {
                     "text": text, "score": score, "model": model, "sec": sec}
-            for lid, engine, model, text, score in self.conn.execute(
+            for lid, engine, model, text, score in self.db.execute(
                     f"SELECT line_id, engine, model, text, score FROM best "
                     f"WHERE line_id IN ({marks})", chunk):
                 best_map[lid] = {"engine": engine, "model": model, "text": text, "score": score}
@@ -152,13 +151,15 @@ class Memory(Store):
 
     # ── 写 ──────────────────────────────────────────────────────────────────
     def _line_id(self, src_text: str, src_lang: str, tgt_lang: str, key: str) -> int:
-        cur = self.conn.execute("SELECT id FROM line WHERE key=?", (key,))
+        cur = self.db.execute("SELECT id FROM line WHERE key=?", (key,))
         row = cur.fetchone()
         if row:
             return int(row[0])
-        cur = self.conn.execute(
+        cur = self.db.execute(
             "INSERT INTO line(key, src_text, src_lang, tgt_lang, created_at) VALUES (?,?,?,?,?)",
             (key, _norm(src_text), src_lang, tgt_lang, time.time()))
+        if cur.lastrowid is None:
+            raise sqlite3.Error("INSERT line 没返回 rowid")
         return int(cur.lastrowid)
 
     def save(self, src_text: str, src_lang: str, tgt_lang: str,
@@ -193,7 +194,7 @@ class Memory(Store):
                 key = make_key(src_text, src_lang, tgt_lang)
                 lid = self._line_id(src_text, src_lang, tgt_lang, key)
                 for engine, item in keep.items():
-                    self.conn.execute(
+                    self.db.execute(
                         "INSERT INTO tr(line_id, engine, model, text, score, sec, updated_at) "
                         "VALUES (?,?,?,?,?,?,?) ON CONFLICT(line_id, engine) DO UPDATE SET "
                         "text=excluded.text, model=excluded.model, "
@@ -203,7 +204,7 @@ class Memory(Store):
                          (item or {}).get("score"), (item or {}).get("sec"), now))
                 best_text = (best or {}).get("text") or ""
                 if best and best_text.strip() and _norm(best_text) != src_norm:
-                    self.conn.execute(
+                    self.db.execute(
                         "INSERT INTO best(line_id, engine, model, text, score, updated_at) "
                         "VALUES (?,?,?,?,?,?) ON CONFLICT(line_id) DO UPDATE SET "
                         "engine=excluded.engine, model=excluded.model, text=excluded.text, "
@@ -212,10 +213,10 @@ class Memory(Store):
                         (lid, best.get("engine"), best.get("model"), best_text,
                          best.get("score"), now))
                 written += 1
-            self.conn.commit()
+            self.db.commit()
         except sqlite3.Error:
             try:
-                self.conn.rollback()
+                self.db.rollback()
             except sqlite3.Error:
                 pass
             return 0
@@ -235,7 +236,7 @@ class Memory(Store):
                 key = make_key(src_text, src_lang, tgt_lang)
                 lid = self._line_id(src_text, src_lang, tgt_lang, key)
                 # 只允许「更高分」覆盖，避免某次只开少数引擎时把历史最优挤掉
-                self.conn.execute(
+                self.db.execute(
                     "INSERT INTO best(line_id, engine, model, text, score, updated_at) "
                     "VALUES (?,?,?,?,?,?) ON CONFLICT(line_id) DO UPDATE SET "
                     "engine=excluded.engine, model=excluded.model, text=excluded.text, "
@@ -243,10 +244,10 @@ class Memory(Store):
                     "WHERE COALESCE(excluded.score, -1) >= COALESCE(best.score, -1)",
                     (lid, best.get("engine"), best.get("model"), text, best.get("score"), now))
                 n += 1
-            self.conn.commit()
+            self.db.commit()
         except sqlite3.Error:
             try:
-                self.conn.rollback()
+                self.db.rollback()
             except sqlite3.Error:
                 pass
             return 0
@@ -258,7 +259,7 @@ class Memory(Store):
             return []
         out: list[dict] = []
         try:
-            for row in self.conn.execute(
+            for row in self.db.execute(
                     "SELECT t.line_id, l.src_text, l.src_lang, l.tgt_lang, t.engine, t.text "
                     "FROM tr t JOIN line l ON l.id = t.line_id "
                     "WHERE t.score IS NULL ORDER BY t.line_id, t.engine"):
@@ -275,13 +276,13 @@ class Memory(Store):
         n = 0
         try:
             for line_id, engine, score in items:
-                n += self.conn.execute(
+                n += self.db.execute(
                     "UPDATE tr SET score=? WHERE line_id=? AND engine=?",
                     (float(score), line_id, engine)).rowcount
-            self.conn.commit()
+            self.db.commit()
         except sqlite3.Error:
             try:
-                self.conn.rollback()
+                self.db.rollback()
             except sqlite3.Error:
                 pass
             return 0
@@ -295,7 +296,7 @@ class Memory(Store):
         n = 0
         try:
             for line_id in set(line_ids):
-                row = self.conn.execute(
+                row = self.db.execute(
                     "SELECT engine, model, text, score FROM tr "
                     "WHERE line_id=? AND score IS NOT NULL AND TRIM(text)<>'' "
                     "ORDER BY score DESC LIMIT 1", (line_id,)).fetchone()
@@ -303,16 +304,16 @@ class Memory(Store):
                     continue
                 # 「重算」= 以 tr 里的最高分为准，缺 best 行就补一条（旧写法只 UPDATE，
                 # 那些只有 tr 没有 best 的行永远补不上）
-                n += self.conn.execute(
+                n += self.db.execute(
                     "INSERT INTO best(line_id, engine, model, text, score, updated_at) "
                     "VALUES (?,?,?,?,?,?) ON CONFLICT(line_id) DO UPDATE SET "
                     "engine=excluded.engine, model=excluded.model, text=excluded.text, "
                     "score=excluded.score, updated_at=excluded.updated_at",
                     (line_id, row[0], row[1], row[2], row[3], now)).rowcount
-            self.conn.commit()
+            self.db.commit()
         except sqlite3.Error:
             try:
-                self.conn.rollback()
+                self.db.rollback()
             except sqlite3.Error:
                 pass
             return 0
@@ -324,16 +325,16 @@ class Memory(Store):
         if not self.conn:
             return out
         try:
-            out["lines"] = int(self.conn.execute("SELECT COUNT(*) FROM line").fetchone()[0])
-            out["unscored"] = int(self.conn.execute(
+            out["lines"] = int(self.db.execute("SELECT COUNT(*) FROM line").fetchone()[0])
+            out["unscored"] = int(self.db.execute(
                 "SELECT COUNT(*) FROM tr WHERE score IS NULL").fetchone()[0])
-            for engine, n, avg, sec in self.conn.execute(
+            for engine, n, avg, sec in self.db.execute(
                     "SELECT engine, COUNT(*), AVG(score), AVG(sec) FROM tr "
                     "GROUP BY engine ORDER BY COUNT(*) DESC"):
                 out["engines"][engine] = {"count": int(n),
                                           "avg_score": round(avg, 4) if avg else None,
                                           "avg_sec": round(sec, 3) if sec else None}
-            away = self.conn.execute(
+            away = self.db.execute(
                 "SELECT engine, COUNT(*) FROM best GROUP BY engine ORDER BY COUNT(*) DESC").fetchall()
             out["best_by_engine"] = {e: int(c) for e, c in away}
         except sqlite3.Error:
@@ -350,7 +351,7 @@ def open_memory(cfg: dict) -> Memory | None:
     if not mcfg.get("enabled", True):
         return None
     path = mcfg.get("db") or str(default_path())
-    path = os.path.expandvars(os.path.expanduser(str(path)))
+    path = env.expand(str(path))
     if path not in _CACHE:
         _CACHE[path] = Memory(path)
     mem = _CACHE[path]

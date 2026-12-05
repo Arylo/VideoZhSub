@@ -46,7 +46,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             return list(texts)
         return [own[i] if i < len(own) and own[i] else texts[i] for i in range(n_lines)]
 
-    results: dict[str, list[str]] = {}
+    results: dict[str, list[str | None]] = {}
     misses: dict[str, set[int]] = {}
     scores: dict[str, list[float | None]] = {}
     secs: dict[str, list[float | None]] = {}
@@ -113,7 +113,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         idxs = [i for i in idxs if ok(name, i)]
         if not idxs:
             return
-        pairs = [(texts[i], results[name][i]) for i in idxs]
+        pairs = [(texts[i], results[name][i] or "") for i in idxs]
         got = score_now(pairs)
         if got:
             for i, score in zip(idxs, got):
@@ -121,11 +121,12 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         if mem is not None:
             model_name = (models_used.get(name)
                           or os.path.basename(engine_model(cfg, name) or "") or None)
-            rows = [(texts[i], src_flores, tgt_flores,
-                     {name: {"text": results[name][i], "score": scores[name][i],
-                             "model": model_name,
-                             "sec": (secs.get(name) or [None] * n_lines)[i]}}, None)
-                    for i in idxs]
+            rows: list[tuple[str, str, str, dict[str, dict], dict | None]] = [
+                (texts[i], src_flores, tgt_flores,
+                 {name: {"text": results[name][i], "score": scores[name][i],
+                         "model": model_name,
+                         "sec": (secs.get(name) or [None] * n_lines)[i]}}, None)
+                for i in idxs]
             written = mem.save_many(rows)
             scored = sum(1 for i in idxs if scores[name][i] is not None)
             log(f"    [记忆] {engine_label(name)} 写入 {written} 条"
@@ -301,7 +302,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         best_scores: list[float | None] = []
         for i in range(n_lines):
             cands = [n for n in names if ok(n, i)]
-            sc = [scores[n][i] for n in cands if scores[n][i] is not None]
+            sc = [s for s in (scores[n][i] for n in cands) if s is not None]
             best_scores.append(max(sc) if sc else None)
         plan = polish_targets(best_scores, pct)
         targets = plan["targets"]
@@ -378,7 +379,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             leftover += 1
             continue
         win, sc = picked
-        chosen.append(results[win][index])
+        chosen.append(results[win][index] or src)
         chosen_scores.append(None if sc is None else round(float(sc), 4))
         stats["wins"][win] += 1
         if mem is not None:

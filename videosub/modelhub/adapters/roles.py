@@ -2,7 +2,6 @@
 
     GGUFAdapter    translate / clean：hf 下单个 gguf → services.llm 会话 → call() 翻译
     GGUFProtocol   这类模型的「怎么问 / 怎么解析」（prompt / 批次格式 / 回复解析）
-    ConvertAdapter 需要转换的（Hy-MT3）：fetch 走 convert.py，其余同上
     ManualAdapter  只手动放（fetch 只打印提示）
     ASRAdapter / AlignAdapter / VadAdapter  接口基类（实现写在各自的 adapters/<模型>.py）
     NLLBAdapter    翻译接口（实现在 adapters/nllb-*.py）
@@ -11,7 +10,9 @@
 
 from __future__ import annotations
 
-from .. import convert, download, resolve
+from typing import Any
+
+from .. import download, resolve
 from .base import Adapter
 
 
@@ -145,13 +146,13 @@ class GGUFProtocol:
 class ManualAdapter(Adapter):
     """需要手动放文件（或从别处拷）的模型：fetch 只给提示。"""
 
-    def fetch(self, log=print, dry_run: bool = False, step: str = "all") -> bool:
+    def fetch(self, log=print, dry_run: bool = False) -> bool:
         dest = resolve.models_dir() / self.meta["files"][0]
         where = f"（来源 {self.meta['repo']}）" if self.meta.get("repo") else ""
         log(f"[manual] {self.label}: 需手动放到 {dest}{where}")
         return False
 
-    def load(self, cfg: dict, **kw):
+    def load(self, cfg: dict, **kw) -> Any:
         """默认「加载」就是给出路径，具体服务自己去读。"""
         return self.resolve()
 
@@ -159,7 +160,7 @@ class ManualAdapter(Adapter):
 class GGUFAdapter(Adapter):
     """llama.cpp 那类：一个 .gguf 文件，翻译/清洗用。"""
 
-    def fetch(self, log=print, dry_run: bool = False, step: str = "all") -> bool:
+    def fetch(self, log=print, dry_run: bool = False) -> bool:
         if dry_run:
             log(f"[plan] {self.label}: 下载 {self.meta['repo']}/{self.meta['files'][0]}")
             return True
@@ -167,7 +168,7 @@ class GGUFAdapter(Adapter):
             return download.hf_snapshot(self.meta, log=log)
         return download.hf_file(self.meta, log=log)
 
-    def load(self, cfg: dict, **kw):
+    def load(self, cfg: dict, **kw) -> Any:
         """返回一个 llama.cpp 会话（services.llm.LocalLLM 的包装结果）。"""
         from ...services import llm
 
@@ -184,26 +185,13 @@ class GGUFAdapter(Adapter):
         return obj.translate(texts, src_code, tgt_code, **kw)
 
 
-class ConvertAdapter(GGUFAdapter):
-    """官方不发 GGUF 的（Hy-MT3）：fetch 走「下载 → 转 F16 → 量化」。"""
-
-    QUANT = "Q4_K_M"
-
-    def fetch(self, log=print, dry_run: bool = False, step: str = "all") -> bool:
-        if dry_run:
-            log(f"[plan] {self.label}: 下载 {self.meta['repo']} 并转 {self.QUANT}")
-            return True
-        out = convert.convert(self.name, steps=step, log=log, quant=self.QUANT)
-        return out.is_file()
-
-
 class ASRAdapter(ManualAdapter):
     """语音识别（接口）：实现写在各自的适配器里（如 qwen3-asr-*.py）。"""
 
     def load(self, cfg: dict, **kw):
         return self.resolve()
 
-    def transcribe(self, pcm, cfg: dict, on_progress=None):
+    def transcribe(self, pcm, cfg: dict, on_progress=None) -> Any:
         """pcm(16k float32) → (segments, info)。"""
         raise self._missing("transcribe()")
 
@@ -211,7 +199,7 @@ class ASRAdapter(ManualAdapter):
 class AlignAdapter(ASRAdapter):
     """强制对齐（接口）：实现写在各自的适配器里（如 qwen3-forcedaligner-*.py）。"""
 
-    def align(self, segments: list[dict], pcm, cfg: dict):
+    def align(self, segments: list[dict], pcm, cfg: dict) -> Any:
         """→ (重建后的 segments, 报告)。"""
         raise self._missing("align()")
 
@@ -222,22 +210,22 @@ class VadAdapter(ASRAdapter):
     def settings(self, cfg: dict) -> dict:
         raise self._missing("settings()")
 
-    def slices(self, pcm, cfg: dict, n_threads: int = 8):
+    def slices(self, pcm, cfg: dict, n_threads: int = 8) -> Any:
         raise self._missing("slices()")
 
-    def speech_chunks(self, pcm, cfg: dict):
+    def speech_chunks(self, pcm, cfg: dict) -> Any:
         raise self._missing("speech_chunks()")
 
 
 class NLLBAdapter(ManualAdapter):
     """NLLB（接口）：整个模型目录，实现在 adapters/nllb-*.py。"""
 
-    def translate(self, texts: list[str], cfg: dict, src_flores: str, tgt_flores: str):
+    def translate(self, texts: list[str], cfg: dict, src_flores: str, tgt_flores: str) -> Any:
         raise self._missing("translate()")
 
 
 class CometAdapter(ManualAdapter):
     """打分模型（接口）：实现在 adapters/cometkiwi-*.py。"""
 
-    def score(self, pairs: list[tuple[str, str]], cfg: dict, batch_size: int = 8):
+    def score(self, pairs: list[tuple[str, str]], cfg: dict, batch_size: int = 8) -> Any:
         raise self._missing("score()")

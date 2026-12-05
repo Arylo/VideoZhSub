@@ -23,7 +23,9 @@ VIDEO_EXTS = {
 def _init_console() -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
 
@@ -66,11 +68,11 @@ def _first_existing(*candidates: str | None) -> str | None:
         if not cand:
             continue
         try:
-            p = Path(os.path.expandvars(os.path.expanduser(cand)))
-        except Exception:
-            continue
-        if p.is_file():
-            return str(p)
+            p = Path(env.expand(cand))
+            if p.is_file() and (env.IS_WINDOWS or os.access(p, os.X_OK)):
+                return str(p)
+        except (OSError, ValueError, RuntimeError) as exc:
+            log(f"[提示] 跳过无效工具路径 {cand!r}: {exc}")
     return None
 
 
@@ -84,13 +86,13 @@ def find_tool(name: str, configured: str | None = None,
     patterns = [p for p in env.tool_dir_patterns() if p] + [str(env.ROOT / "bin")]
     for pattern in patterns:
         for directory in sorted(globmod.glob(pattern), reverse=True):
-            cand = Path(directory) / f"{name}.exe"
-            if cand.is_file():
-                return str(cand)
+            cand = _first_existing(str(Path(directory) / (name + (".exe" if env.IS_WINDOWS else ""))))
+            if cand:
+                return cand
     which = shutil.which(name)
     if which:
         return which
-    raise SystemExit(f"[错误] 找不到 {name}.exe，请在 .env 里设 {keys[0]}，或写进 PATH。")
+    raise SystemExit(f"[错误] 找不到 {name}，请在 .env 里设 {keys[0]}，或写进 PATH。")
 
 
 def find_ffprobe(ffmpeg: str) -> str:
@@ -102,8 +104,9 @@ def find_ffprobe(ffmpeg: str) -> str:
     if found:
         return found
     near = Path(ffmpeg).with_name("ffprobe" + Path(ffmpeg).suffix)
-    if near.is_file():
-        return str(near)
+    found = _first_existing(str(near))
+    if found:
+        return found
     return find_tool("ffprobe")
 
 

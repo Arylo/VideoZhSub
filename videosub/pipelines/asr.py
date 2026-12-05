@@ -40,7 +40,7 @@ def run(model_path: str, wav: Path, cfg: dict, total: float) -> dict:
     segments, asr_info = adapters.get("asr").transcribe(pcm, cfg, on_progress=on_progress)
     speech = asr_info.get("seconds") or 0.0
     audio = asr_info.get("audio_seconds") or speech or 1.0
-    log(f"  识别完成: {len(segments)} 句, 后端={asr_info['backend']}, "
+    log(f"  识别完成: {len(segments)} 段（对齐前）, 后端={asr_info['backend']}, "
         f"{asr_info['chunks']} 块, 语音 {speech:.0f}s/{audio:.0f}s ({speech / audio * 100:.0f}%), "
         f"用 {asr_info['elapsed']:.0f}s ({speech / max(asr_info['elapsed'], 0.1):.1f}× 实时)")
     if not segments:
@@ -50,13 +50,14 @@ def run(model_path: str, wav: Path, cfg: dict, total: float) -> dict:
     if acfg.get("align", True) and cfg.get("asr_aligner"):
         log("  [校对] Qwen3 ForcedAligner 重算时间轴…")
         ta = time.time()
+        before = len(segments)      # 对齐前段数；align 会替换 segments，不能事后再取
         segments, align_report = adapters.get("aligner").align(segments, pcm, cfg)
         cov = align_report.get("coverage") or 0.0
         if align_report.get("skipped"):
             log(f"  [校对] 跳过：{align_report['skipped']}")
         else:
             delta = align_report.get("delta_mean")
-            log(f"  [校对] 重建 {align_report.get('rebuilt', 0)} 段 (原 {len(segments)} 段), "
+            log(f"  [校对] 重建 {align_report.get('rebuilt', 0)} 段 (原 {before} 段), "
                 f"词对齐覆盖率 {cov * 100:.0f}%"
                 + (f", 平均修正 {delta * 1000:.0f}ms" if delta is not None else "")
                 + f", 用 {time.time() - ta:.0f}s")

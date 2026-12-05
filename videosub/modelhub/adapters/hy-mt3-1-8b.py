@@ -4,10 +4,10 @@
 这里只放行为：resolve / fetch / load / call。
 """
 
-# 官方只发 safetensors：fetch 会下载 → 转 F16 → 量化
+# 官方已发 GGUF（tencent/Hy-MT3-1.8B-GGUF），不需要再在本机转换/量化
 
-from .roles import ConvertAdapter
+from .roles import GGUFAdapter
 
 
-class Adapter(ConvertAdapter):
+class Adapter(GGUFAdapter):
     """Hy-MT3 1.8B"""

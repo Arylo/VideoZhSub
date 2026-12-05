@@ -47,13 +47,15 @@ class VideoRun:
         self.phase = {"asr": 0.0, "clean": 0.0, "translate": 0.0}
         # prepare()
         self.info: dict = {}
-        self.found = None
+        self.found: tuple[Path, str] | None = None
         self.work: Path | None = None
         self.cache: Path | None = None
+        self.out_srt: Path | None = None
+        self.out_video: Path | None = None
         self.fp = ""
         self.clean_fp = ""
-        self.payload = None
-        self.cached_payload = None
+        self.payload: dict | None = None
+        self.cached_payload: dict | None = None
         self.reuse_clean = False
         # load_segments()
         self.segments: list[dict] = []
@@ -62,7 +64,7 @@ class VideoRun:
         self.clean_variants: dict = {}
         self.clean_reports: dict = {}
         # translate()
-        self.payload_stats = None
+        self.payload_stats: dict | None = None
         # write_outputs()
         self.cues: list[dict] = []
 
@@ -127,6 +129,7 @@ def load_segments(run: VideoRun) -> bool:
     src, cfg, opts = run.src, run.cfg, run.opts
     info = run.info
     _t = time.time()
+    assert run.work is not None, "prepare() 没设 work"
     if run.payload is None:
         wav = run.work / "audio.wav"
         # 原语言字幕里带着「上一轮是哪些模型清洗的」标记：指纹一致就直接跳过清洗
@@ -310,6 +313,7 @@ def translate(run: VideoRun) -> bool:
                    "select_stats": run.payload_stats, "clean": run.clean_reports,
                    "fp": run.fp, "clean_fp": run.clean_fp,
                    "phases": {**run.phase, "total": time.time() - run.t_begin}}
+    assert run.cache is not None, "prepare() 没设 cache"
     files.write_json(run.cache, run.payload)  # 原子写：中途被杀不会留半个缓存
     run.segments = drop_noise_segments(run.payload["segments"])
     run.segments = merge_duplicate_segments(run.segments)
@@ -322,6 +326,9 @@ def write_outputs(run: VideoRun) -> bool:
 
     cfg, opts = run.cfg, run.opts
     info = run.info
+    # prepare()/translate() 一定已经设过这几个；断言只为让类型收窄
+    assert run.payload is not None and run.work is not None
+    assert run.out_srt is not None and run.out_video is not None
     ass_w, ass_h = info["width"], info["height"]
     if info.get("rotation") in (90, 270):
         ass_w, ass_h = ass_h, ass_w
@@ -343,7 +350,7 @@ def write_outputs(run: VideoRun) -> bool:
         log(f"  ✔ 字幕: {run.out_srt}{note}")
 
     report = run.payload.get("select_stats") or {}
-    segs = run.payload.get("segments")
+    segs = run.payload.get("segments") or []
     if mode == "srt":
         print_report(run.src, report, len(segs), len(cues),
                      run.payload.get("clean"), run.payload.get("phases"), segs)

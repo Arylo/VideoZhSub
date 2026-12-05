@@ -46,11 +46,12 @@
 - **环境变量只有一个入口**：变量名 / 默认值 / `.env` 加载都在 `videosub/utils/env.py`；
   其它地方一律 `env.get(...)`，不得裸读 `os.environ`。`.env.example` 由 `cli/gen_env_example.py`
   从 `env.SPEC` 生成（改完跑 `--check`）。
-- **不要指定具体模型文件**：没有 `ZHSUB_MODEL_*` 这类口子；文件放进 `%ZHSUB_HOME%\models`
+- **不要指定具体模型文件**：没有 `ZHSUB_MODEL_*` 这类口子；文件放进 `<ZHSUB_HOME>/models`
   并按适配器 json 的 `pattern` 命名。
 - **不落历史上下文**：代码、注释、文档里不出现 `VoiceStudio` / `OmniVoice` 等外部项目名，
-  也不写本地机器型号、本地模型文件清单、桌面 `.bat` 路径。路径一律用 `%ZHSUB_HOME%`
+  也不写本地机器型号、本地模型文件清单、桌面 `.bat` 路径。路径一律用 `<ZHSUB_HOME>/…`
   描述（绝对默认值只在 `env.SPEC` 与配置文档的总表里写一次）。
-- **改完必须验证**（在汇报里贴结果）：`compileall`；`cli/` 下各脚本 `--help`、`zhsub --print-models`；
+- **改完必须验证**（在汇报里贴结果）：`compileall`；`python -m unittest discover -s tests -v`；
+  `cli/` 下各脚本 `--help`、`zhsub --print-models`；
   `python -m videosub.modelhub db list`；缓存指纹（`modelhub/fingerprint.py`）没被无意改变；
   涉及模型/管线的改动再做一次最小冒烟（VAD / 识别 / 翻译 / 清洗各一条）。

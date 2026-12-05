@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from ..utils import env
 from ..utils.util import log
 from . import catalog, resolve
 
@@ -56,7 +57,7 @@ def model_path(cfg: dict) -> str | None:
     ccfg = cfg.get("llm", {}) or {}
     spec = ccfg.get("model")
     if spec:
-        p = Path(os.path.expandvars(os.path.expanduser(spec)))
+        p = Path(env.expand(spec))
         if p.is_file():
             return str(p)
     found = resolve.resolve("gemma3_4b")
@@ -67,7 +68,7 @@ def resolve_model_file(spec: str | None) -> str | None:
     """运行时路径 -> 真实存在的文件（None = 没有）。"""
     if not spec:
         return None
-    p = Path(os.path.expandvars(os.path.expanduser(str(spec))))
+    p = Path(env.expand(str(spec)))
     return str(p) if p.is_file() else None
 
 
@@ -108,7 +109,7 @@ def engine_prompt(cfg: dict, name: str) -> dict | None:
 def engine_layers(cfg: dict, name: str) -> int | None:
     """每个引擎上多少层到 GPU：`llm.gpu_layers.<引擎>` 优先，否则 `llm.n_gpu_layers`。
 
-    780M 是 UMA 核显，Vulkan 显存总池只有 ~12GB；几个 4B 模型不可能同时驻留，
+    核显 / 统一内存的显存总池有限；几个 4B 模型不可能同时驻留，
     所以翻译时「用一条放一条」。
     """
     ccfg = cfg.get("llm", {}) or {}

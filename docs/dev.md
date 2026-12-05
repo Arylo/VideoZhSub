@@ -36,7 +36,7 @@ videosub/
 ├─ db/               SQLite：连接、Store 基类、schema/
 ├─ modelhub/         模型清单与参数
 │  ├─ catalog.py     扫 adapters/*.json → 别名/标签/角色/options/prompt/status
-│  ├─ resolve.py     算本机路径；fetch/convert/download 负责下载与转换
+│  ├─ resolve.py     算本机路径；fetch/download 负责下载
 │  ├─ params.py      某引擎用哪个文件、多少层上 GPU、prompt/options
 │  ├─ fingerprint.py 缓存指纹（引擎 + 适配器参数 + 融合策略）
 │  └─ adapters/      **模型自己的行为**：一对 <slug>.py（行为）+ <slug>.json（静态信息）

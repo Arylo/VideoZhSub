@@ -80,6 +80,13 @@ class Store:
     def usable(self) -> bool:
         return self.conn is not None
 
+    @property
+    def db(self) -> sqlite3.Connection:
+        """已打开的连接；soft 模式失败时没有库可写，用之前先看 usable。"""
+        if self.conn is None:
+            raise RuntimeError(f"{self.path} 未打开")
+        return self.conn
+
     def query(self, sql: str, params: tuple = ()) -> list[dict]:
         if self.conn is None:
             return []

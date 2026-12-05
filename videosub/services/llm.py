@@ -14,9 +14,10 @@ from __future__ import annotations
 import contextlib
 import os
 import time
+from typing import Any
 
-from ..utils import env
 from ..modelhub.params import model_path
+from ..utils import env
 from ..utils.gguf import gguf_meta
 from ..utils.text import (meaningless, plausible_clean, plausible_translation,
                     regex_clean, strip_think, uniquify)
@@ -25,31 +26,32 @@ from ..utils.text import (meaningless, plausible_clean, plausible_translation,
 @contextlib.contextmanager
 def _silent_fds():
     """llama.cpp 加载模型时会把整份元数据和每层分配全打到 stderr，这里临时封掉。"""
-    devnull = old_out = old_err = None
+    saved: tuple[int, int] | None = None
+    devnull = None
     try:
-        devnull = open(os.devnull, "w", encoding="utf-8")
-        old_out, old_err = os.dup(1), os.dup(2)
+        devnull = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        saved = (os.dup(1), os.dup(2))
         os.dup2(devnull.fileno(), 1)
         os.dup2(devnull.fileno(), 2)
     except Exception:  # noqa: BLE001
-        devnull = None
+        if devnull is not None:
+            devnull.close()
+        devnull, saved = None, None
     try:
         yield
     finally:
-        if devnull is not None:
+        if devnull is not None and saved is not None:
             try:
-                os.dup2(old_out, 1)
-                os.dup2(old_err, 2)
+                os.dup2(saved[0], 1)
+                os.dup2(saved[1], 2)
             finally:
-                for fd in (old_out, old_err):
-                    try:
+                for fd in saved:
+                    with contextlib.suppress(OSError):
                         os.close(fd)
-                    except Exception:  # noqa: BLE001
-                        pass
                 devnull.close()
 
 
-# 上下文长度：默认 4096（不是 llama.cpp 的 8192）—— 780M 核显/12GB UMA 上
+# 上下文长度：默认 4096（不是 llama.cpp 的 8192）—— 低显存核显（统一内存 ~12GB）上
 # ASR + 对齐器 + 两个文本模型同时驻留时，8192 会直接 OOM；字幕每批才 20 行，够用。
 # 想要更长就改这里的 DEFAULT_N_CTX（会跟别的模型抢显存）。
 DEFAULT_N_CTX = 4096
@@ -79,23 +81,25 @@ class LocalLLM:
         self.batch = max(1, int(ccfg.get("batch_lines", 20)))
         self.temperature = float(ccfg.get("temperature", 0.0))
         self.max_tokens_per_line = int(ccfg.get("max_tokens_per_line", 96))
-        self.chat = None
+        self.chat: Any = None
         self.error = ""
         self.label = self.tag or "LLM"
         if gpu_layers is None:
-            gpu_layers = ccfg.get("n_gpu_layers", -1)
+            raw = ccfg.get("n_gpu_layers")
+            gpu_layers = -1 if raw is None else int(raw)
         self.layers = int(gpu_layers)
         self.cpu_only = self.layers == 0
         if path:
-            path = os.path.expandvars(os.path.expanduser(path))
+            path = env.expand(path)
         path = path or model_path(cfg)
-        self.path = path
+        self.path: str = path or ""
         if not path:
             self.error = "找不到文本 GGUF 模型"
             return
         self.label = f"{self.label}/{role}" if role else self.label
-        # 和 ASR 同样的坑：780M 的 coopmat 内核在 Vulkan 下会直接崩
-        env.set_default(env.GGML_VK_DISABLE_COOPMAT, "1")
+        # 保留 Vulkan 的 coopmat 保护；Metal 不设置 Vulkan 开关。
+        if not env.IS_MACOS:
+            env.set_default(env.GGML_VK_DISABLE_COOPMAT, "1")
         try:
             self._open(self.layers)
         except Exception as exc:  # noqa: BLE001
@@ -117,6 +121,8 @@ class LocalLLM:
         """按给定 GPU 层数开会话；失败直接抛。"""
         import crispasr
 
+        if not self.path:
+            raise RuntimeError("没有可用的文本模型路径")
         ccfg = (self.cfg.get("llm", {}) or {})
         t0 = time.time()
         with _silent_fds():
@@ -388,10 +394,8 @@ class LocalLLM:
 
     def close(self) -> None:
         if self.chat is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.chat.close()
-            except Exception:  # noqa: BLE001
-                pass
             self.chat = None
 
 
@@ -407,7 +411,7 @@ def get_llm(cfg: dict, log=print, path: str | None = None, role: str = "",
     互不干扰（清算是批量改写，翻译是逐行生成，混用会让缓存反复失效）。
     """
     spec = path or model_path(cfg)
-    key = f"{role}|{os.path.expandvars(spec) if spec else ''}|{gpu_layers}|{label or ''}"
+    key = f"{role}|{env.expand(spec) if spec else ''}|{gpu_layers}|{label or ''}"
     if key not in _LLMS:
         _LLMS[key] = LocalLLM(cfg, log=log, path=path, role=role,
                               gpu_layers=gpu_layers, label=label, protocol=protocol)

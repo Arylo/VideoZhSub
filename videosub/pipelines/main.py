@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -12,7 +11,8 @@ from pathlib import Path
 
 from videosub import modelhub, pipelines
 from videosub.modelhub import catalog
-from videosub.modelhub.params import engine_label, engine_name, translate_cfg
+from videosub.modelhub.params import (clean_engines, engine_label, engine_model,
+                                     engine_name, translate_cfg)
 from videosub.pipelines import process
 from videosub.pipelines.scoring import fix_scores
 from videosub.services.subtitles import output_paths
@@ -266,20 +266,22 @@ def run(opts) -> int:
         cfg["asr_aligner"] = _optional_model("aligner")
     else:
         cfg["asr_aligner"] = None
-    wanted = str(acfg.get("gpu_backend", "vulkan"))
+    wanted = str(acfg.get("gpu_backend") or asr_crisp.default_backend())
     gpu = asr_crisp.gpu_backend(wanted)
     log(f"ffmpeg : {ctx['ffmpeg']}")
     log(f"ffprobe: {ctx['ffprobe']}")
     log(f"asr    : {ctx['asr_model'] or '(未找到：只有带原语言字幕的视频能跑)'}")
     log(f"aligner: {cfg.get('asr_aligner') or '(未找到/关闭)'}")
     _v = (cfg.get("asr", {}) or {})
-    log(f"vad    : {os.path.expandvars(_v['vad_model']) if _v.get('vad_model') else '(关闭)'}"
+    log(f"vad    : {env.expand(_v['vad_model']) if _v.get('vad_model') else '(关闭)'}"
         + ("" if _v.get("vad", True) else "  [vad=false]"))
-    log(f"vulkan : 请求 {wanted} -> 实际 {gpu}")
+    log(f"gpu    : 首选 {gpu}（实际设备见 ASR 的 native 日志）")
     log(f"nllb   : {modelhub.resolve.resolve('nllb') or '(未启用)'}")
     from videosub.services import llm as llm_local
-    llm_path = llm_local.model_path(cfg)
-    log(f"清洗   : {llm_path or '(未找到 GGUF)'}")
+    _cleaners = clean_engines(cfg)
+    _cpath = engine_model(cfg, _cleaners[0]) if _cleaners else ""
+    log("清洗   : " + (" + ".join(_cleaners) if _cleaners else "(未启用)")
+        + (f"  [{_cpath}]" if _cpath else ""))
     tcfg = translate_cfg(cfg)
     engines = [str(e).lower() for e in (tcfg.get("engines") or ["nllb"])]
     log(f"翻译   : {' + '.join(engines)}  -> 择优={tcfg.get('select', 'cometkiwi')}")
@@ -291,7 +293,7 @@ def run(opts) -> int:
         return 0
 
     log(f"队列   : {len(targets)} 个视频待处理，已跳过 {skipped} 个")
-    log("提示   : 识别走 Qwen3-ASR (Vulkan)，长视频会自动切块；校对走 ForcedAligner。")
+    log("提示   : 识别走 ASR 模型（GPU 后端见上），长视频会自动切块；校对走 ForcedAligner。")
 
     ok = fail = 0
     started = time.time()
@@ -320,7 +322,7 @@ def run(opts) -> int:
             log(f"[失败] {src.name}: {exc}")
             fail += 1
         finally:
-            # 4B 文本模型一路就 3GB 上下，780M 的 Vulkan 显存总池只有 ~12GB，
+            # 4B 文本模型一路就 3GB 上下，核显/统一内存的显存总池有限，
             # 攒着不放到第 3 个文件就会 ErrorOutOfDeviceMemory。
             llm_local.release_llm()
 

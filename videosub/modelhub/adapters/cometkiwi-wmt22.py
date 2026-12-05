@@ -18,6 +18,15 @@ from .roles import CometAdapter
 
 _COMET: dict = {"model": None, "key": None, "tried": False}
 
+def _mps_available() -> bool:
+    """是否 Apple Silicon 的 MPS 后端（只用于绕开 COMET 在 Mac 上的 DataLoader 坑）。"""
+    try:
+        import torch
+
+        return bool(torch.backends.mps.is_available())
+    except Exception:  # noqa: BLE001
+        return False
+
 
 @contextlib.contextmanager
 def _silent_io():
@@ -29,24 +38,27 @@ def _silent_io():
 
     saved = (sys.stdout, sys.stderr)
     sys.stdout, sys.stderr = _io.StringIO(), _io.StringIO()
-    devnull = old_out = old_err = None
+    saved_fds: tuple[int, int] | None = None
+    devnull = None
     try:
-        devnull = open(os.devnull, "w", encoding="utf-8")
-        old_out, old_err = os.dup(1), os.dup(2)
+        devnull = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        saved_fds = (os.dup(1), os.dup(2))
         os.dup2(devnull.fileno(), 1)
         os.dup2(devnull.fileno(), 2)
     except Exception:  # noqa: BLE001
-        devnull = None
+        if devnull is not None:
+            devnull.close()
+        devnull, saved_fds = None, None
     try:
         yield
     finally:
         sys.stdout, sys.stderr = saved
-        if devnull is not None:
+        if devnull is not None and saved_fds is not None:
             try:
-                os.dup2(old_out, 1)
-                os.dup2(old_err, 2)
+                os.dup2(saved_fds[0], 1)
+                os.dup2(saved_fds[1], 2)
             finally:
-                for fd in (old_out, old_err):
+                for fd in saved_fds:
                     try:
                         os.close(fd)
                     except Exception:  # noqa: BLE001
@@ -160,17 +172,24 @@ class Adapter(CometAdapter):
             return None
         data = [{"src": s, "mt": h} for s, h in pairs]
         t0 = time.time()
-        last = None
-        for gpus in (0, None):
-            try:
-                _silence_lightning()
-                with _silent_io():
-                    result = model.predict(data, batch_size=batch_size, gpus=gpus,
-                                           progress_bar=False)
-                scores = result.scores if hasattr(result, "scores") else result["scores"]
-                log(f"  [CometKiwi] 打分 {len(data)} 条, 用时 {time.time() - t0:.0f}s")
-                return [float(s) for s in scores]
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-        log(f"  [CometKiwi] 打分失败: {last}")
-        return None
+        extra: dict = {}
+        if _mps_available():
+            # comet 2.2.7 的 predict() 在 MPS 机器上会传 multiprocessing_context="fork"，
+            # 而 num_workers 默认 = 2*gpus（gpus=0 时就是 0），DataLoader 直接抛
+            # ValueError: multiprocessing_context can only be used with multi-process loading。
+            # 显式给 num_workers=1 就能跑（一个 loader 进程），分数与原来的单进程路径一致。
+            # 只试 CPU：gpus=None 在 2.2.7 的 `if gpus > 0` 上必然 TypeError。
+            extra["num_workers"] = 1
+        try:
+            _silence_lightning()
+            with _silent_io():
+                result = model.predict(data, batch_size=batch_size, gpus=0,
+                                       progress_bar=False, **extra)
+            scores = getattr(result, "scores", None)
+            if scores is None:      # 老版本返回 dict-like
+                scores = result["scores"]
+            log(f"  [CometKiwi] 打分 {len(data)} 条, 用时 {time.time() - t0:.0f}s")
+            return [float(s) for s in scores]
+        except Exception as exc:  # noqa: BLE001
+            log(f"  [CometKiwi] 打分失败: {exc}")
+            return None

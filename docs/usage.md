@@ -38,7 +38,7 @@ python cli/zhsub.py "D:\a.mp4" --no-memory     :: 不用翻译记忆库（每行
 
 ## 快速模式：`--fast`
 
-引擎全部来自**模型表**（`%ZHSUB_HOME%\cache\zhsub.db` 的 `model` 表），没有配置文件里的池子，也没有权重：
+引擎全部来自**模型表**（`<ZHSUB_HOME>/cache/zhsub.db` 的 `model` 表），没有配置文件里的池子，也没有权重：
 
 | 位置 | 引擎 | 工作量 |
 |---|---|---|

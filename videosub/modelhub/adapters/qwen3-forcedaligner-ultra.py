@@ -40,7 +40,8 @@ def _match_spans(transcript: str, words: Iterable) -> list[tuple[int, int, float
     return out
 
 
-def _build_segments(transcript: str, spans: list, max_chars: int,
+def _build_segments(transcript: str, spans: list[tuple[int, int, float, float, str]],
+                    max_chars: int,
                     max_gap: float = 0.8) -> list[dict]:
     """用对齐后的词重建字幕段：句末标点 / 长间隔 / 字数上限 就断开。
 
@@ -49,30 +50,33 @@ def _build_segments(transcript: str, spans: list, max_chars: int,
     if not spans:
         return []
     segments: list[dict] = []
-    start = end = None
+    start: float | None = None
+    end: float | None = None
     c_start = c_end = None
     last_token = ""
 
     def flush() -> None:
         nonlocal start, end, c_start, c_end, last_token
-        if start is None or c_start is None or c_end is None:
+        if start is None or end is None or c_start is None or c_end is None:
             return
         text = transcript[c_start:c_end].strip()
         if text:
-            segments.append({"start": round(start, 3), "end": round(end, 3), "text": text})
+            segments.append({"start": round(start, 3), "end": round(end, 3),
+                             "text": text})
         start = end = None
         c_start = c_end = None
         last_token = ""
 
     for c0, c1, w_start, w_end, token in spans:
         punct = all(ch in _PUNCT_ONLY for ch in token)
-        if start is None:
+        if start is None or c_start is None or c_end is None:
             start, end, c_start, c_end, last_token = w_start, w_end, c0, c1, token
             continue
         if punct:
             end, c_end, last_token = w_end, c1, token
             continue
-        long_pause = (w_start - end) > max_gap and (c_end - c_start) >= 4
+        long_pause = end is not None and (w_start - end) > max_gap \
+            and (c_end - c_start) >= 4
         too_long = (c1 - c_start) > max_chars
         after_sentence = last_token[-1:] in _SENT_END
         if long_pause or too_long or after_sentence:

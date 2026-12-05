@@ -1,8 +1,8 @@
 """统计已跑完的剧集：每个模型的翻译成功率 / 均分 / 标准差。
 
 数据来源（只读，不影响正在跑的任务）：
-    %ZHSUB_HOME%\\work\\<名>-<hash>\\transcript.json   —— 每集的原文行 + 最终译文分数
-    %ZHSUB_HOME%\\cache\\zhsub.db                     —— 每个模型对每行的译文与 CometKiwi 分
+    <ZHSUB_HOME>/work/<名>-<hash>/transcript.json   —— 每集的原文行 + 最终译文分数
+    <ZHSUB_HOME>/cache/zhsub.db                     —— 每个模型对每行的译文与 CometKiwi 分
 
 用法：
     python cli/stats_episodes.py                        # 默认统计 *25-sai* 这些集
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import sqlite3
 import statistics
 import sys
@@ -104,11 +105,15 @@ def main() -> int:
 
     episodes = load_episodes(args.glob)
     if not episodes:
-        print(f"没找到已完成的剧集（{work_root()}\\{args.glob}\\transcript.json）")
+        missing = os.path.join(work_root(), args.glob, "transcript.json")
+        print(f"没找到已完成的剧集（{missing}）")
         return 1
 
     # 只读打开记忆库（不建表、不改数据）
-    conn = tmmem.open_readonly(db_path)
+    try:
+        conn = tmmem.open_readonly(db_path)
+    except SystemExit:          # open_readonly 自己会打「找不到库文件」
+        return 1
     lines: dict[str, int] = {}
     for key, lid in conn.execute("SELECT key, id FROM line"):
         lines[key] = lid

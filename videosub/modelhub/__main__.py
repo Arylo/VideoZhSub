@@ -158,7 +158,7 @@ def cmd_fetch(args) -> int:
     names = list(args.engines)
     if args.all or not names:
         names = catalog.translate_engines()
-    bad = fetch.fetch(names, dry_run=args.dry_run, step=args.step)
+    bad = fetch.fetch(names, dry_run=args.dry_run)
     return 1 if bad else 0
 
 
@@ -203,8 +203,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("engines", nargs="*")
     p.add_argument("--all", action="store_true", help="所有启用的翻译引擎")
     p.add_argument("--dry-run", action="store_true", help="只打印计划")
-    p.add_argument("--step", default="all", choices=["all", "dl", "tools", "conv"],
-                   help="只对 fetch=convert 的模型有效")
     p.set_defaults(func=cmd_fetch)
 
     args = ap.parse_args(argv)

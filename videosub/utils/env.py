@@ -7,7 +7,7 @@
     已存在的系统环境变量  >  仓库根的 ``.env``  >  这里的默认值
 
 导入本模块即生效（``load_env_file()`` → ``apply_defaults()``），
-所以后面任何 ``os.path.expandvars("%ZHSUB_HOME%/...")`` 都能直接用。
+路径统一用 ``env.expand()``，跨平台支持 ``%VAR%`` / ``${VAR}`` / ``~``。
 
 没有配置层：行为开关就是代码里的默认值；跟模型有关的参数在 ``adapters/*.json`` 的
 ``options`` / ``prompt`` 里，这里只管**本机差异**（数据目录、ffmpeg 位置）。
@@ -16,11 +16,22 @@
 from __future__ import annotations
 
 import os
+import re
+import sys
 from pathlib import Path
 
 # 本文件在 videosub/ 里，仓库根是上一级
 ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = ROOT / ".env"
+
+# 平台判定只在此处（Windows 用 Vulkan/AMF，macOS 用 Metal/libx264）。
+IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+
+# 随仓库字体（macOS 默认用思源黑体，Windows 仍用系统雅黑）
+FONT_DIR = ROOT / "assets" / "fonts"
+
+_PERCENT_VAR = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
 
 # ── 变量名 ───────────────────────────────────────────────────────────────────
 # 数据目录只有一个 ZHSUB_HOME；models / cache / work 都是它的子目录（不再单独设变量）。
@@ -79,14 +90,32 @@ def load_env_file(path: Path | str = ENV_PATH) -> None:
 
 
 def default_home() -> Path:
-    """数据根目录默认 ``%LOCALAPPDATA%\\VideoZhSub``（没有 LOCALAPPDATA 就退到 ~）。"""
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or Path.home()
+    """数据根目录默认值。
+
+    Windows: ``%LOCALAPPDATA%/VideoZhSub``（没有就退到 ~）；
+    macOS:   ``~/Library/Application Support/VideoZhSub``；
+    其它:    ``$XDG_DATA_HOME/VideoZhSub`` 或 ``~/VideoZhSub``。
+    """
+    if IS_MACOS:
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or Path.home()
     return Path(base) / "VideoZhSub"
+
+def _expand_percent(text: str) -> str:
+    """展开 ``%VAR%``。
+
+    Windows 的 ``expandvars`` 原生认 ``%VAR%``；POSIX 只认 ``$VAR``/``${VAR}``，
+    而 SPEC 的默认值统一写成 ``%ZHSUB_HOME%/models``，所以这里自己补一遍。
+    """
+    if IS_WINDOWS:
+        return text
+    return _PERCENT_VAR.sub(lambda m: os.environ.get(m.group(1), m.group(0)), text)
 
 
 def _raw(value: str) -> str:
     """展开 ``${VAR}`` / ``%VAR%`` / ``~``（不碰斜杠）。"""
-    return os.path.expanduser(os.path.expandvars(str(value)))
+    return os.path.expanduser(os.path.expandvars(_expand_percent(str(value))))
 
 
 def expand(value: str) -> str:
@@ -136,43 +165,53 @@ def aliases(tool: str) -> tuple[str, ...]:
 
 
 def tool_dir_patterns() -> list[str]:
-    """找不到 exe 时去这些目录翻（glob 写法）。"""
+    """找不到可执行文件时去这些目录翻（glob 写法）。"""
     hint = expand(os.environ.get(FFMPEG_DIR, ""))
     if not hint:
         return []
-    # .env 里只给目录（ZHSUB_FFMPEG_DIR）时自动认 ffbin-*/win32 子目录
-    return [os.path.join(hint, "ffbin-*"), os.path.join(hint, "win32"), hint]
+    # .env 里只给目录（ZHSUB_FFMPEG_DIR）时自动认 ffbin-* 子目录；
+    # win32/ 是 Windows 便携包的老布局，别的平台不去找。
+    patterns = [os.path.join(hint, "ffbin-*")]
+    if IS_WINDOWS:
+        patterns.append(os.path.join(hint, "win32"))
+    patterns.append(hint)
+    return patterns
+
+def font_family() -> str:
+    """烧字幕用的默认字体族名（随仓库字体只带思源黑体；Windows 保持系统雅黑）。"""
+    return "Source Han Sans SC" if IS_MACOS else "Microsoft YaHei"
 
 
 # ── 文档 / .env.example 的唯一来源 ────────────────────────────────────────────
 # group 决定 .env.example 分几节；default/note 同时喂给 docs/config.md 的环境变量表。
 SPEC: tuple[dict, ...] = (
-    dict(group="数据目录", key=HOME, sample="D:/VideoZhSub",
-         default="%LOCALAPPDATA%\\VideoZhSub",
-         note="数据根目录；models / cache / work 是它下面的固定子目录，不单独设变量"),
+    {"group": "数据目录", "key": HOME, "sample": "~/VideoZhSub",
+     "default": "Windows: %LOCALAPPDATA%\\VideoZhSub；macOS: ~/Library/Application Support/VideoZhSub",
+     "note": "数据根目录；不写就用上面的平台默认值，models / cache / work 是它下面的固定子目录，不单独设变量"},
 
-    dict(group="ffmpeg / ffprobe", key=FFMPEG, sample="C:/ffmpeg/bin/ffmpeg.exe",
-         default="无（必填）", note="ffmpeg.exe；也认 FFMPEG_PATH",
-         required=True),
-    dict(group="ffmpeg / ffprobe", key=FFPROBE, sample="C:/ffmpeg/bin/ffprobe.exe",
-         default="ffmpeg 同目录 → PATH", note="ffprobe.exe；也认 FFPROBE_PATH"),
-    dict(group="ffmpeg / ffprobe", key=FFMPEG_DIR, sample="C:/ffmpeg/bin",
-         default="无", note="只给目录也行：自动找 ffbin-*/win32"),
+    {"group": "ffmpeg / ffprobe", "key": FFMPEG, "sample": "/opt/homebrew/bin/ffmpeg",
+     "default": "PATH 自动找（Windows 常见 C:\\ffmpeg\\bin\\ffmpeg.exe）",
+     "note": "ffmpeg 可执行文件；不写就按 ZHSUB_FFMPEG_DIR / 仓库内 bin / PATH 顺序找，也认 FFMPEG_PATH"},
+    {"group": "ffmpeg / ffprobe", "key": FFPROBE, "sample": "/opt/homebrew/bin/ffprobe",
+     "default": "ffmpeg 同目录 → PATH", "note": "ffprobe 可执行文件；也认 FFPROBE_PATH"},
+    {"group": "ffmpeg / ffprobe", "key": FFMPEG_DIR, "sample": "/opt/homebrew/bin",
+     "default": "无", "note": "只给目录也行：自动找 ffbin-*（Windows 还认 win32）"},
 
-    dict(group="HuggingFace / 运行期", key=HF_HOME, sample=None,
-         default="%ZHSUB_HOME%\\models\\hf", note="HuggingFace 缓存（CometKiwi / NLLB 用）"),
-    dict(group="HuggingFace / 运行期", key=HF_ENDPOINT, sample="https://hf-mirror.com",
-         default="官方地址", note="下载镜像（cli/fetch_models.py 默认用镜像）"),
-    dict(group="HuggingFace / 运行期", key=HF_HUB_ENABLE_HF_TRANSFER, sample="1",
-         default="1（fetch_models 设）", note="多线程下载，需要 hf_transfer；出问题就设 0"),
-    dict(group="HuggingFace / 运行期", key=HF_HUB_OFFLINE, sample="1",
-         default="1（prepare_hf_env 设）", note="断网也不去问 HuggingFace"),
-    dict(group="HuggingFace / 运行期", key=TRANSFORMERS_OFFLINE, sample="1",
-         default="1（同上）", note="同上"),
-    dict(group="HuggingFace / 运行期", key=TRANSFORMERS_VERBOSITY, sample="warning",
-         default="critical", note="压掉 transformers 的噪声日志"),
-    dict(group="HuggingFace / 运行期", key=GGML_VK_DISABLE_COOPMAT, sample="1",
-         default="1（走 Vulkan 时）", note="780M 核显开 coopmat 会崩，别设成 0"),
+    {"group": "HuggingFace / 运行期", "key": HF_HOME, "sample": "%ZHSUB_HOME%/models/hf",
+     "default": "ZHSUB_HOME/models/hf", "note": "HuggingFace 缓存（CometKiwi / NLLB 用）"},
+    {"group": "HuggingFace / 运行期", "key": HF_ENDPOINT, "sample": "https://hf-mirror.com",
+     "default": "官方地址", "note": "下载镜像（cli/fetch_models.py 默认用镜像）"},
+    {"group": "HuggingFace / 运行期", "key": HF_HUB_ENABLE_HF_TRANSFER, "sample": "1",
+     "default": "1（fetch_models 设）", "note": "多线程下载，需要 hf_transfer；出问题就设 0"},
+    {"group": "HuggingFace / 运行期", "key": HF_HUB_OFFLINE, "sample": "1",
+     "default": "1（prepare_hf_env 设）", "note": "断网也不去问 HuggingFace"},
+    {"group": "HuggingFace / 运行期", "key": TRANSFORMERS_OFFLINE, "sample": "1",
+     "default": "1（同上）", "note": "同上"},
+    {"group": "HuggingFace / 运行期", "key": TRANSFORMERS_VERBOSITY, "sample": "warning",
+     "default": "critical", "note": "压掉 transformers 的噪声日志"},
+    {"group": "HuggingFace / 运行期", "key": GGML_VK_DISABLE_COOPMAT, "sample": "1",
+     "default": "1（走 Vulkan 时）",
+     "note": "部分 AMD 核显（RDNA3）开 coopmat 会崩，别设成 0；Metal 不读这个"},
 )
 
 
@@ -212,6 +251,6 @@ def render_doc_table() -> str:
     return "\n".join(rows)
 
 
-# 导入即生效：先把 .env 读进来，再补默认值（后面所有 expandvars 都能直接用）。
+# 导入即生效：先把 .env 读进来，再补默认值。
 load_env_file()
 apply_defaults()

@@ -1,13 +1,10 @@
 """下载模型（薄壳，清单在 videosub/modelhub/catalog.py）。
 
-Hy-MT3 也走这里：它是 catalog 里 fetch="convert" 的模型，会自己下载 → 转 F16 →
-量化 Q4_K_M（不再有单独的 fetch_hy_mt3.py）。
+Hy-MT3 也走这里：官方已发 GGUF，按普通 GGUF 模型下载（不需要本机转换/量化）。
 
 用法：
     python cli/fetch_models.py                 # 所有启用的翻译引擎
     python cli/fetch_models.py hy_mt galtransl # 只下这几个
-    python cli/fetch_models.py hy_mt --step dl # 转换类模型：只下载 safetensors
-    python cli/fetch_models.py hy_mt --step conv  # 只转换/量化（tools = 只准备 llama.cpp）
     python cli/fetch_models.py --all --dry-run  # 只打印计划
     python -m videosub.modelhub list             # 看支持哪些模型 / 现在解析到哪个文件
 """
@@ -41,7 +38,7 @@ def main() -> int:
     if unknown:
         print(f"[错误] catalog 里没有: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    return 1 if fetch.fetch(names, dry_run=args.dry_run, step=args.step) else 0
+    return 1 if fetch.fetch(names, dry_run=args.dry_run) else 0
 
 
 if __name__ == "__main__":

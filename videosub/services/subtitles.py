@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from . import files
-
 import hashlib
 import os
 import re
 from pathlib import Path
 
-from ..utils import env
 from ..modelhub.params import engine_label, engine_model
+from ..utils import env
 from ..utils.text import _clean_sub_text, _normalize_tag, split_segment
 from ..utils.util import log
+from . import files
 
 def geometry(cfg: dict, width: int, height: int) -> dict:
     """根据画面尺寸算字号/边距/一条字幕能放多少字。
@@ -150,6 +149,7 @@ def write_srt(cues: list[dict], path: Path, geo: dict, is_cjk: bool,
               only_if_changed: bool = False) -> str:
     """写 SRT。only_if_changed=True 时先跟旧文件比，一样就不动它。
 
+    only_if_changed=False（默认）＝无条件重写：内容一样也会覆盖并返回 "updated"。
     返回 "new"（新建）/ "same"（内容相同，未改）/ "updated"（已用新结果覆盖）。
     """
     text = render_srt(cues, geo, is_cjk)
@@ -159,9 +159,8 @@ def write_srt(cues: list[dict], path: Path, geo: dict, is_cjk: bool,
             old = path.read_text(encoding="utf-8-sig")
         except OSError:
             old = None
-    if old is not None and old.replace("\r\n", "\n") == text:
-        if only_if_changed:
-            return "same"
+    if old is not None and only_if_changed and old.replace("\r\n", "\n") == text:
+        return "same"
     state = "updated" if old is not None else "new"
     files.atomic_write(path, text, encoding="utf-8-sig")
     return state
@@ -177,7 +176,12 @@ def write_ass(cues: list[dict], path: Path, cfg: dict, geo: dict,
     shadow = geo["shadow"]
     margin_v = geo["margin_v"]
     margin_h = geo["margin_h"]
-    font = scfg.get("font", "Microsoft YaHei")
+    font = scfg.get("font") or env.font_family()
+    # 显式给了字体目录、却没给族名：ASS 里的 Fontname 仍是 env.font_family() 的值，
+    # 目录里没有这个族名时 libass 不报错，只会渲成方框——事先提醒一句。
+    if (cfg.get("video") or {}).get("fonts_dir") and not scfg.get("font"):
+        log(f"  [提示] 指定了 fonts_dir 但没设 subtitle.font，ASS 仍写 {font}；"
+            f"该字体目录里不含这个族名就会渲成方框")
 
     head = f"""[Script Info]
 ; 由 video-zh-sub 生成
@@ -218,7 +222,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def work_dir_for(src: Path, cfg: dict) -> Path:
     root = env.data_dir("work")
     st = src.stat()
-    key = hashlib.sha1(f"{src}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")).hexdigest()[:12]
+    # 非安全用途的目录标识；保留 SHA-1，以免已有 work 缓存失效。
+    key = hashlib.sha1(f"{src}|{st.st_size}|{int(st.st_mtime)}".encode(),
+                       usedforsecurity=False).hexdigest()[:12]
     stem = re.sub(r"[^\w\-]+", "_", src.stem)[:40]
     return root / f"{stem}-{key}"
 
@@ -251,7 +257,7 @@ def _clean_summary(cfg: dict) -> str:
     parts = []
     for name in names:
         spec = models.get(name) or engine_model(cfg, name) or ""
-        base = os.path.basename(os.path.expandvars(spec)).replace(".gguf", "") if spec else ""
+        base = os.path.basename(env.expand(spec)).replace(".gguf", "") if spec else ""
         parts.append(base or engine_label(name))
     return " + ".join(parts) + f" (fuse={ccfg.get('clean_fuse', 'strict')})"
 
@@ -304,7 +310,7 @@ def write_source_srt(src: Path, segments: list[dict], cfg: dict, info: dict,
     if not segments:
         return None
 
-    w, h = info.get("width"), info.get("height")
+    w, h = int(info.get("width") or 0), int(info.get("height") or 0)
     if info.get("rotation") in (90, 270):
         w, h = h, w
     geo = geometry(cfg, w, h)
@@ -379,7 +385,7 @@ def read_subtitle(path: Path, skip_marker: bool = True) -> list[dict]:
             fields = body.split(",", len(order) - 1)
             if len(fields) < len(order):
                 continue
-            row = dict(zip(order, fields))
+            row = dict(zip(order, fields, strict=False))
             start = _stamp_to_seconds(row.get("start", ""))
             end = _stamp_to_seconds(row.get("end", ""))
             text = _clean_sub_text(row.get("text", ""))
@@ -389,7 +395,7 @@ def read_subtitle(path: Path, skip_marker: bool = True) -> list[dict]:
     else:
         blocks = re.split(r"\n\s*\n", raw.strip())
         for block in blocks:
-            lines = [l for l in block.split("\n") if l.strip()]
+            lines = [line for line in block.split("\n") if line.strip()]
             if not lines:
                 continue
             if lines[0].strip().upper().startswith("WEBVTT") or lines[0].strip().isdigit():

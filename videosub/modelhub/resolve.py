@@ -5,7 +5,7 @@
     2. models_dir 下按适配器 json 的 pattern 匹配（大小写不敏感；多条命中按量化偏好排序）
     3. 找不到 → None（调用方决定是跳过还是报错）
 
-**没有环境变量入口**：想用某个具体文件，就把它放进 `%ZHSUB_HOME%\models`
+**没有环境变量入口**：想用某个具体文件，就把它放进 `<ZHSUB_HOME>/models`
 并让文件名符合该模型的 `pattern`。
 
 resolve() 只读目录、不联网；下载交给 fetch.py。
@@ -14,7 +14,6 @@ resolve() 只读目录、不联网；下载交给 fetch.py。
 from __future__ import annotations
 
 import fnmatch
-import os
 from pathlib import Path
 
 from ..utils import env
@@ -25,7 +24,7 @@ QUANT_PREFERENCE = ("q4_k_m", "q5_k_s", "q5_k_m", "q4_k_s", "q8_0", "q6_k", "f16
 
 
 def models_dir() -> Path:
-    """模型目录：``ZHSUB_HOME/models``（见 videosub/env.py）。"""
+    """模型目录：``ZHSUB_HOME/models``（见 videosub/utils/env.py）。"""
     return env.data_dir("models")
 
 
@@ -82,7 +81,7 @@ def resolve(name: str, override: str | None = None, folder: Path | None = None) 
 
     spec = override
     if spec:
-        p = Path(os.path.expandvars(os.path.expanduser(str(spec))))
+        p = Path(env.expand(str(spec)))
         if p.exists():
             return p
         # override 写了但文件不在：继续按目录找，不静默失败（调用方会打日志）

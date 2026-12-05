@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from typing import Any
 
 from ...utils import env
 from ...utils.audio import DEFAULT_CHUNK, SR, make_chunks
@@ -100,7 +101,7 @@ class Adapter(VadAdapter):
             else:
                 merged.append([begin, end])
 
-        chunks: list[tuple[float, "object"]] = []
+        chunks: list[tuple[float, Any]] = []
         for begin, end in merged:
             a = max(0, int(begin * SR))
             b = min(len(pcm), int(end * SR))

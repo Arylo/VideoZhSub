@@ -6,7 +6,7 @@
     resolve.resolve_all() -> dict[str, Path | None]          全量解析
     apply(cfg) -> cfg                                        把解析结果写回配置（老形状）
     table() -> list[dict]                                    给日志/命令行用的表格
-    fetch.fetch(names) / convert.convert(name)               下载 / 转换
+    fetch.fetch(names)                                       下载
 
 命令行：
     python -m videosub.modelhub list [--json] [--missing]
@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from . import catalog, convert, fetch, resolve
+from . import catalog, fetch, resolve
 
 DISABLED_NOTE = "catalog 里标了 disabled，见 catalog.py 的 note"
 
@@ -140,4 +140,4 @@ def apply(cfg: dict, log=None) -> dict:
     return cfg
 
 
-__all__ = ["catalog", "resolve", "fetch", "convert", "table", "missing", "need", "apply"]
+__all__ = ["catalog", "resolve", "fetch", "table", "missing", "need", "apply"]

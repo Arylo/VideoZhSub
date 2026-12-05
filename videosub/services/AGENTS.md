@@ -10,7 +10,7 @@
 
 ## 禁止
 
-- 禁 `os.environ.get("ZHSUB_...")`：变量名只在 `videosub/env.py`，读写用 `env.get/set_default/expand`
+- 禁 `os.environ.get("ZHSUB_...")`：变量名只在 `videosub/utils/env.py`，读写用 `env.get/set_default/expand`
 - 禁硬编码盘符 / `Path(__file__).parents[...]` 拼路径：只用 `env.ROOT`、`env.data_dir(...)`
 - 禁自建 `sqlite3.connect`：表结构在 `db/schema/`，读写只经 `services/memory.py` / `services/models_db.py`
 - 禁 `print`：一律 `util.log`

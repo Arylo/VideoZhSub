@@ -28,7 +28,7 @@ CrispASR 的版本统一锁 0.8.55，`requirements.txt` 用平台 marker 选构�
 macOS / Linux：
 
 ```sh
-uv venv .venv
+uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
@@ -47,6 +47,11 @@ ffmpeg / ffprobe 用你自己装的那份，路径写在 `.env` 的 `ZHSUB_FFMPE
 - Windows：从 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或
   [BtbN builds](https://github.com/BtbN/FFmpeg-Builds/releases) 下静态包，把
   `bin\ffmpeg.exe` / `bin\ffprobe.exe` 的路径填进 `.env`。
-- macOS：`brew install ffmpeg`，路径一般是 `/opt/homebrew/bin/ffmpeg`（Apple Silicon）
-  或 `/usr/local/bin/ffmpeg`（Intel）。
+- macOS：`brew install ffmpeg`，路径一般是 `/opt/homebrew/bin/ffmpeg`（Apple Silicon）。
+  在 `PATH` 里就不必写 `.env`；烧字幕需要该 ffmpeg 带 `libass` + `libx264`
+  （Homebrew 官方包已包含；`ffmpeg -filters | grep -w ass` 能查到就行）。
+  libass 在 macOS 上走 CoreText，仓库内字体靠 `fontsdir` 指定，不依赖 fontconfig。
+  默认字体为 Adobe Source Han Sans SC Regular 2.005R（`assets/fonts/SourceHanSansSC-Regular.otf`），
+  附同目录 `LICENSE-SourceHanSans.txt`（SIL OFL 1.1）；缺文件会报错，不静默回退。
+  来源：https://github.com/adobe-fonts/source-han-sans/tree/2.005R 。
 - Linux：发行版包管理器装，或直接用 `PATH` 里的 `ffmpeg`（`.env` 里就不必写）。

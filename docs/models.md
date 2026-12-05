@@ -10,7 +10,7 @@ adapters/hy-mt3-1-8b.json    静态信息：name / label / role / repo / files /
 ```
 
 `catalog.py` 只是把它们扫进来（按 JSON 里的 `name` 做键）。**没有任何配置文件写 gguf 路径**：
-``json` 只声明「期望文件名/匹配规则」，真实文件在 `%ZHSUB_HOME%\models` 里自动找。
+``json` 只声明「期望文件名/匹配规则」，真实文件在 `<ZHSUB_HOME>/models` 里自动找。
 
 ## 怎么用
 
@@ -25,20 +25,21 @@ python zhsub.py --print-models              :: 同上（流水线视角，日志
 ```
 
 `cli/fetch_models.py` 是同一件事的批量入口（参数在 `cli/fetch_models.args.py`）。
-**Hy-MT3 不需要单独脚本**：它是 catalog 里 `fetch="convert"` 的模型，
-`fetch hy_mt` 会自动做「下载 safetensors → 转 F16 → 量化 Q4_K_M」，也能分步：
+**Hy-MT3 直接下 GGUF，不需要本机转换**：官方已发
+`tencent/Hy-MT3-1.8B-GGUF`，catalog 里按普通 GGUF 模型处理：
 
 ```bat
-python cli/fetch_models.py hy_mt               :: 一条龙
-python cli/fetch_models.py hy_mt --step dl     :: 只下载 safetensors
-python cli/fetch_models.py hy_mt --step tools  :: 只准备 llama.cpp 转换器/量化器
-python cli/fetch_models.py hy_mt --step conv   :: 只转换 + 量化
+python cli/fetch_models.py hy_mt               :: 直接下 Hy-MT3-1.8B-Q4_K_M.gguf
+python -m videosub.modelhub fetch hy_mt --dry-run
 ```
+
+官方只发 safetensors 的模型暂不支持自动转换：用 llama.cpp 自己转成 GGUF，按适配器
+json 的 `pattern` 命名放进 `<ZHSUB_HOME>/models` 即可。
 
 ## 模型表（SQLite 快照）
 
 `python -m videosub.modelhub db sync` 会把「catalog 里的每条模型 + 本机解析结果」写进
-`<ZHSUB_HOME>\cache\zhsub.db` 的 `model` 表（和翻译记忆库同一个库文件）：
+`<ZHSUB_HOME>/cache/zhsub.db` 的 `model` 表（和翻译记忆库同一个库文件）：
 
 | 列 | 含义 |
 |---|---|
@@ -84,7 +85,7 @@ select name, round(bytes/1e9,2) as gb from model where role='translate' order by
 
 ## 解析规则（引擎 → 文件）
 
-在 `%ZHSUB_HOME%\models` 里按适配器 json 的 `pattern` 匹配（大小写不敏感）。
+在 `<ZHSUB_HOME>/models` 里按适配器 json 的 `pattern` 匹配（大小写不敏感）。
 多条命中时的排序：**期望文件名优先 → 量化偏好（Q4_K_M > Q5_K_S > Q5_K_M > Q8_0 > F16 > Q4_0）→ 文件更大优先**。
 
 匹配不到 → 该引擎跳过并打印「期望的文件名 + 目录里现存的候选」，不影响其它引擎。
@@ -138,8 +139,8 @@ class Adapter(GGUFAdapter):
     """My Model 7B"""
 ```
 
-需要特殊行为时才覆写方法（例：`hy-mt3-1-8b.py` 继承 `ConvertAdapter`，
-`fetch()` 变成「下载 → 转 F16 → 量化」）。最后跑
+需要特殊行为时才覆写方法（例：`hy-mt3-1-8b.py` 就是 `class Adapter(GGUFAdapter)`，
+因为它官方已经发了 GGUF）。最后跑
 `python -m videosub.modelhub verify`：它会校验
 `slug(label) == 文件名`、`.py`/`.json` 是否成对、`files[0]` 能否被 `pattern` 匹配、
 盘上有没有孤儿文件。

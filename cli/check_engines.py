@@ -34,6 +34,7 @@ from videosub.modelhub import catalog  # noqa: E402
 from videosub.services import llm as llm_local  # noqa: E402
 from videosub.services import models_db  # noqa: E402
 from videosub.utils.gguf import gguf_meta  # noqa: E402
+from videosub.utils import env  # noqa: E402
 from videosub.utils.util import prepare_hf_env  # noqa: E402
 
 SAMPLES = [
@@ -46,8 +47,7 @@ SAMPLES = [
 def check(name: str, cfg: dict) -> dict:
 
     label = params.engine_label(name)
-    path = os.path.expandvars(os.path.expanduser(params.translate_model(cfg, name) or "")
-                              or "") or None
+    path = env.expand(params.translate_model(cfg, name) or "") or None
     out = {"engine": name, "label": label, "model": os.path.basename(path or ""),
            "arch": "", "load_s": 0.0, "sec_per_line": 0.0, "ok": False, "why": "",
            "sample": "", "gpu_layers": params.engine_layers(cfg, name)}

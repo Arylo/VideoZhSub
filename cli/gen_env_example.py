@@ -1,4 +1,4 @@
-"""按 videosub/env.py 的 SPEC 生成 .env.example（改模板 = 改 SPEC，别手改生成物）。
+"""按 videosub/utils/env.py 的 SPEC 生成 .env.example（改模板 = 改 SPEC，别手改生成物）。
 
 用法：
     python cli/gen_env_example.py            # 覆盖 .env.example
@@ -28,7 +28,7 @@ def main() -> int:
     old = TARGET.read_text(encoding="utf-8") if TARGET.is_file() else ""
     if args.check:
         if old == text:
-            print(f"[ok] {TARGET.name} 与 videosub/env.py 的 SPEC 一致")
+            print(f"[ok] {TARGET.name} 与 videosub/utils/env.py 的 SPEC 一致")
             return 0
         print(f"[不一致] {TARGET.name} 和 SPEC 不同，跑 python cli/gen_env_example.py 重新生成")
         return 1

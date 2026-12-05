@@ -69,11 +69,11 @@ class ModelTable(Store):
         now = time.time()
         ok = missing = 0
         keep = set(modelhub.catalog.MODELS)
-        with self.conn:
+        with self.db:
             for name, meta in modelhub.catalog.MODELS.items():
                 found = modelhub.resolve.resolve(name)
                 size = _size(found) if found else None
-                self.conn.execute(
+                self.db.execute(
                     """INSERT INTO model (name, label, role, status, path, exists_, bytes, synced_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(name) DO UPDATE SET
@@ -91,7 +91,7 @@ class ModelTable(Store):
             # adapters/*.json 里删掉的模型，库里也删掉（一条语句，别逐行 DELETE）
             if keep:
                 marks = ",".join("?" * len(keep))
-                self.conn.execute(f"DELETE FROM model WHERE name NOT IN ({marks})", tuple(keep))
+                self.db.execute(f"DELETE FROM model WHERE name NOT IN ({marks})", tuple(keep))
         stats = {"total": len(modelhub.catalog.MODELS), "found": ok, "missing": missing}
         if log:
             log(f"  [模型表] {stats['total']} 条：找到 {ok}，缺失 {missing} → {self.path}")
@@ -99,10 +99,10 @@ class ModelTable(Store):
 
     def set_fast(self, names: list[str]) -> list[str]:
         """重设快速模式的固定主力（其余清零）。非翻译模型会被拒。"""
-        with self.conn:
-            self.conn.execute("UPDATE model SET is_fast = 0")
+        with self.db:
+            self.db.execute("UPDATE model SET is_fast = 0")
             for name in names:
-                cur = self.conn.execute(
+                cur = self.db.execute(
                     "UPDATE model SET is_fast = 1 WHERE name = ? AND role LIKE '%translate%' "
                     "AND status = 'ok'", (name,))
                 if cur.rowcount == 0:
