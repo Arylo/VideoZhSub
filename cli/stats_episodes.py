@@ -26,9 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _args  # noqa: E402  （cli/_args.py）
 
+from videosub.modelhub.params import engine_label  # noqa: E402
 from videosub.services import memory as tmmem  # noqa: E402
 from videosub.utils import env  # noqa: E402
-from videosub.modelhub.params import engine_label  # noqa: E402
 from videosub.utils.text import to_flores  # noqa: E402
 from videosub.utils.util import _render_table  # noqa: E402
 
@@ -68,7 +68,9 @@ def db_overview(conn: sqlite3.Connection) -> tuple[int, list[list[str]]]:
     scores: dict[str, list[float]] = {}
     secs: dict[str, list[float]] = {}
     counts: dict[str, int] = {}
-    for engine, score, sec in conn.execute("SELECT engine, score, sec FROM tr"):
+    for engine, score, sec in conn.execute(
+            "SELECT t.engine, t.score, s.sec FROM tr t LEFT JOIN tr_sec s "
+            "  ON s.line_id = t.line_id AND s.model_id = t.model_id"):
         counts[engine] = counts.get(engine, 0) + 1
         if score is not None:
             scores.setdefault(engine, []).append(float(score))
@@ -109,19 +111,17 @@ def main() -> int:
         print(f"没找到已完成的剧集（{missing}）")
         return 1
 
-    # 只读打开记忆库（不建表、不改数据）
+    # 只读打开记忆库（不建表、不改数据）；旧结构自己会报错，别偷偷跳过
     try:
         conn = tmmem.open_readonly(db_path)
-    except SystemExit:          # open_readonly 自己会打「找不到库文件」
+    except SystemExit as exc:
+        print(exc)
         return 1
-    lines: dict[str, int] = {}
-    for key, lid in conn.execute("SELECT key, id FROM line"):
-        lines[key] = lid
-    tr: dict[int, dict[str, tuple[str, float | None, float | None]]] = {}
+    tr: dict[str, dict[str, tuple[str, float | None, float | None]]] = {}
     for lid, engine, text, score, sec in conn.execute(
-            "SELECT line_id, engine, text, score, sec FROM tr"):
+            "SELECT t.line_id, t.engine, t.text, t.score, s.sec FROM tr t "
+            "LEFT JOIN tr_sec s ON s.line_id = t.line_id AND s.model_id = t.model_id"):
         tr.setdefault(lid, {})[engine] = (text, score, sec)
-    best: dict[int, str] = {lid: eng for lid, eng in conn.execute("SELECT line_id, engine FROM best")}
     conn.close()
 
     # 汇总：按「这一集该模型有没有参战」来确定分母
@@ -135,9 +135,8 @@ def main() -> int:
 
         hit: dict[str, int] = {}
         for text in texts:
-            key = tmmem.make_key(text, ep["src_flores"], tgt_flores)
-            lid = lines.get(key)
-            if lid is None:
+            lid = tmmem.line_id(text, ep["src_flores"], tgt_flores)
+            if lid not in tr:
                 continue
             for engine, (t_text, t_score, t_sec) in tr.get(lid, {}).items():
                 if not (t_text or "").strip():
@@ -227,11 +226,15 @@ def main() -> int:
               "分数 = CometKiwi ×100；均分/标准差才是可比的质量指标；秒/行 = 该模型每行的平均耗时（同一批模型同一批行一起估的）")
 
     if args.csv:
-        with open(args.csv, "w", newline="", encoding="utf-8-sig") as fh:
-            wr = csv.writer(fh)
-            wr.writerow(["engine", "lines", "success_rate", "mean", "stdev", "min", "max",
-                         "wins", "win_rate"])
-            wr.writerows(rows)
+        try:
+            with open(args.csv, "w", newline="", encoding="utf-8-sig") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["engine", "lines", "success_rate", "mean", "stdev", "min", "max",
+                             "wins", "win_rate"])
+                wr.writerows(rows)
+        except OSError as exc:
+            print(f"  [错误] 写不了 CSV（{args.csv}）：{exc}")
+            return 1
         print(f"  已导出 {args.csv}")
     return 0
 

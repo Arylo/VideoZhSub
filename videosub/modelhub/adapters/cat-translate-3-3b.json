@@ -1,5 +1,6 @@
 {
   "name": "cat_translate",
+  "id": "cat-translate-3-3b",
   "label": "CAT-Translate 3.3B",
   "roles": [
     "translate"

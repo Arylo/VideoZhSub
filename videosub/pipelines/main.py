@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -11,16 +12,31 @@ from pathlib import Path
 
 from videosub import modelhub, pipelines
 from videosub.modelhub import catalog
-from videosub.modelhub.params import (clean_engines, engine_label, engine_model,
-                                     engine_name, translate_cfg)
+from videosub.modelhub.params import (
+    clean_engines,
+    engine_label,
+    engine_model,
+    engine_name,
+    translate_cfg,
+)
 from videosub.pipelines import process
 from videosub.pipelines.scoring import fix_scores
+from videosub.services import db_file
 from videosub.services.subtitles import output_paths
 from videosub.utils import env
 from videosub.utils.env import ROOT as REPO_ROOT
-from videosub.utils.util import (VIDEO_EXTS, _lock_is_stale, _release_all_locks,
-                                 find_ffprobe, find_tool, fmt_dur, hr, log,
-                                 output_mode, prepare_hf_env)
+from videosub.utils.util import (
+    VIDEO_EXTS,
+    _lock_is_stale,
+    _release_all_locks,
+    find_ffprobe,
+    find_tool,
+    fmt_dur,
+    hr,
+    log,
+    output_mode,
+    prepare_hf_env,
+)
 
 
 def already_done(src: Path, cfg: dict, mode: str) -> bool:
@@ -146,8 +162,6 @@ def run(opts) -> int:
     warnings.filterwarnings("ignore", message=".*not in the model state dict.*")
 
     if opts.memory_report:
-        import json as _json
-
         from videosub.services import memory as tmmem
 
         cfg = {}
@@ -209,6 +223,19 @@ def run(opts) -> int:
             "[--both|--video-only|--no-translate|--redo|--recursive]")
         return 1
 
+    try:
+        db_file.prepare(log=log)
+    except (OSError, sqlite3.Error, SystemExit) as exc:
+        log(f"[错误] 数据库启动检查失败：{exc}")
+        log("可用 python cli/migrate.py --status 查看迁移状态。")
+        return 1
+
+    try:                       # VAD / ASR / 对齐 / 清洗 / 翻译 / 评分 各至少要有一个
+        modelhub.require_roles()
+    except SystemExit as exc:
+        log(str(exc))
+        return 1
+
     opts.output = "both" if opts.both else ("video" if opts.video_only else
                                            ("srt" if opts.srt_only else None))
     # cfg 只是**运行时上下文**，不是配置：下游一律只读。真正会被写进来的只有
@@ -245,8 +272,8 @@ def run(opts) -> int:
         from videosub.services import models_db as model_db
 
         model_db.sync()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        log(f"  [模型表] 本机状态同步失败，继续使用已有记录：{exc}")
     mode = output_mode(cfg, opts)
     recursive = bool(opts.recursive or (cfg.get("queue", {}) or {}).get("scan_subfolders"))
     ffmpeg = find_tool("ffmpeg")

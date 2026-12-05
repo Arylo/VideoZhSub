@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from . import env
-
 import argparse
 import glob as globmod
-import json
+import hashlib
 import math
 import os
+import re
 import shutil
 import sys
 import time
 from pathlib import Path
+
+from . import env
+
+_WS_ID = re.compile(r"\s+")
 
 VIDEO_EXTS = {
     ".mp4", ".mkv", ".mov", ".avi", ".wmv", ".flv", ".webm", ".m4v",
@@ -61,6 +64,20 @@ def fmt_ts(seconds: float) -> str:
 def fmt_dur(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60:d}:{seconds % 60:02d}"
+
+
+def norm_text(text: str) -> str:
+    """把连续空白压成一个并去掉首尾空白（行 id 与「等于没翻」判定共用）。"""
+    return _WS_ID.sub(" ", (text or "").strip())
+
+
+def line_id(src_text: str, src_lang: str, tgt_lang: str) -> str:
+    """一行原文的 id = md5(源语种|目标语种|规范化原文)。
+
+    同一句话翻成不同目标语言算两行；连续空白先压成一个，老库迁移也用这套算法。
+    """
+    raw = f"{src_lang}|{tgt_lang}|{norm_text(src_text)}"
+    return hashlib.new("md5", raw.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _first_existing(*candidates: str | None) -> str | None:

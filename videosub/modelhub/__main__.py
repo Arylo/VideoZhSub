@@ -6,8 +6,10 @@ import argparse
 import json
 import sys
 
-from . import adapters, catalog, fetch, resolve
 from videosub.services import models_db
+
+from .. import modelhub
+from . import adapters, catalog, fetch, resolve
 
 
 def cmd_list(args) -> int:
@@ -92,7 +94,7 @@ def cmd_verify(args) -> int:
 
     print(f"模型定义   : {len(catalog.MODELS)} 个 adapters/*.json（启用 {len(catalog.enabled())}，"
           f"禁用 {len(catalog.MODELS) - len(catalog.enabled())}）")
-    print(f"角色       : " + " / ".join(f"{r}×{len(v)}" for r, v in sorted(catalog.roles().items())))
+    print("角色       : " + " / ".join(f"{r}×{len(v)}" for r, v in sorted(catalog.roles().items())))
     print(f"适配器     : {len(catalog.MODELS) - len(adapters.missing_files())} 个 .py"
           f"（文件名 = label 转 slug，与 .json 同名）")
     print(f"模型目录: {root}")
@@ -108,7 +110,14 @@ def cmd_verify(args) -> int:
         print("\n[孤儿文件（catalog 不认识，可能是旧版或手动放的）]")
         for o in orphans:
             print("  -", o)
-    ok = not problems and not gone
+    print("\n角色覆盖   :")
+    states = modelhub.role_status()
+    for role, label in modelhub.REQUIRED_ROLES:
+        got = states[role]
+        print(f"  {label:6}({role:9}) "
+              + (" + ".join(got) if got else "✗ 一个都没有"))
+    gone_roles = [label for role, label in modelhub.REQUIRED_ROLES if not states[role]]
+    ok = not problems and not gone and not gone_roles
     print("\n" + ("OK：catalog 自洽且启用的模型都在" if ok else "有需要处理的项目（见上）"))
     return 0 if ok else 1
 
@@ -119,22 +128,21 @@ def cmd_db_sync(args) -> int:
 
 
 def cmd_db_list(args) -> int:
-    where, params = "", ()
-    if getattr(args, "missing", False):
-        where, params = "status = 'ok' AND exists_ = 0", ()
-    elif getattr(args, "role", ""):
-        where, params = "role LIKE ?", (f"%{args.role}%",)
-    rows = models_db.rows(where, params)
+    rows = models_db.missing() if getattr(args, "missing", False) else models_db.rows()
+    role = getattr(args, "role", "")
+    if role:
+        rows = [r for r in rows if role in (r["role"] or "")]
     if not rows:
         empty = not models_db.rows()
         print("(库里没有记录，先跑 python -m videosub.modelhub db sync)" if empty
               else "(没有符合条件的记录)")
         return 1 if empty else 0
-    print(f"{'name':16} {'role':20} {'状态':6} {'大小GB':>8}  路径")
+    print(f"{'name':16} {'role':20} {'状态':6} {'model id':10} {'大小GB':>8}  路径")
     for r in rows:
-        state = "OK" if r["exists_"] else ("禁用" if r["status"] != "ok" else "缺失")
+        state = {"ok": "OK", "disabled": "禁用"}.get(r["status"], "缺失")
         gb = f"{r['bytes'] / 1e9:8.2f}" if r["bytes"] else "       -"
-        print(f"{r['name']:16} {r['role']:20} {state:6} {gb}  {r['path'] or '-'}")
+        print(f"{r['name']:16} {r['role']:20} {state:6} {(r['id'] or '-')[:8]:10} {gb}  "
+              f"{r['path'] or '-'}")
     print()
     print(f"共 {len(rows)} 条；库: {models_db.db_path()}")
     return 0

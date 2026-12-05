@@ -1,5 +1,6 @@
 {
   "name": "qwen3_swallow",
+  "id": "qwen3-swallow-8b",
   "label": "Qwen3-Swallow 8B",
   "roles": [
     "translate"

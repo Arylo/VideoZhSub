@@ -1,5 +1,6 @@
 {
   "name": "translategemma",
+  "id": "translategemma-4b",
   "label": "TranslateGemma 4B",
   "roles": [
     "translate",

@@ -6,11 +6,11 @@
 
 ```
 adapters/hy-mt3-1-8b.py      行为：resolve / fetch / load / call
-adapters/hy-mt3-1-8b.json    静态信息：name / label / role / repo / files / pattern / status
+adapters/hy-mt3-1-8b.json    静态信息：name / id / label / roles / repo / files / pattern / status
 ```
 
 `catalog.py` 只是把它们扫进来（按 JSON 里的 `name` 做键）。**没有任何配置文件写 gguf 路径**：
-``json` 只声明「期望文件名/匹配规则」，真实文件在 `<ZHSUB_HOME>/models` 里自动找。
+`json` 只声明「期望文件名/匹配规则」，真实文件在 `<ZHSUB_HOME>/models` 里自动找。
 
 ## 怎么用
 
@@ -39,17 +39,35 @@ json 的 `pattern` 命名放进 `<ZHSUB_HOME>/models` 即可。
 ## 模型表（SQLite 快照）
 
 `python -m videosub.modelhub db sync` 会把「catalog 里的每条模型 + 本机解析结果」写进
-`<ZHSUB_HOME>/cache/zhsub.db` 的 `model` 表（和翻译记忆库同一个库文件）：
+`<ZHSUB_HOME>/cache/zhsub.db`（和翻译记忆库同一个库文件），拆成两张表：
+
+**`model`（身份，几乎不变）**
 
 | 列 | 含义 |
 |---|---|
 | `name` | 模型名（主键，对应 `*.json` 里的 `name`） |
-| `label` / `role` / `status` | 显示名、角色（逗号拼接）、ok/disabled |
+| `id` | **这个模型的入库身份**，就是 json 里写的 `id`（固定值）。`tr` / `tr_sec` / `best` 只引用它 |
+| `label` / `role` | 显示名、角色（逗号拼接） |
+
+**`model_file`（会变的事实）**
+
+| 列 | 含义 |
+|---|---|
+| `name` | 主键，指向 `model.name` |
 | `path` | 本机解析到的真实路径（NULL = 缺失） |
-| `exists_` | 1 = 磁盘上真的有 |
+| `status` | `ok` / `disabled`（catalog 标了禁用）/ `missing`（启用但盘上没有） |
 | `bytes` | 实测大小（目录递归合计） |
 | `synced_at` | 上次扫描时间（unix 秒） |
 | `is_fast` | **默认 0**。1 = 快速模式的固定主力（`role` 必须含 `translate`；`db sync` 不会覆盖它） |
+
+把「身份」和「本机状态」拆开是因为两者的变化频率完全不同：`id` 写在适配器 json 里，
+换名、挪位置、重下同一份权重都不变（所以历史译文不会断归属，也不用每次 sync 读几个 G 的 gguf）；
+`path` / `bytes` / `synced_at` 每次 sync 都可能变。
+主键仍是 `name`（代码里用的键），不是 `id`；`id` 由 `catalog.py` 校验唯一，
+所以一个 `model_id` 只对应一条模型定义。`tr` / `best` / `tr_sec` 里的 `model_id` 只是逻辑关联、
+不加外键：模型从 catalog 里删掉后，历史译文仍要能读出来（JOIN 不上就当没有模型信息）。
+`db sync` 也不会删这种模型的行，只把 `model_file.status` 标成 `disabled` ——
+一删行，历史译文的归属就永远查不回去了。
 
 仓库名、文件名、匹配规则**不落库**：唯一真相是 `adapters/*.json`，抄进库只会漂移。
 
@@ -66,7 +84,7 @@ python -m videosub.modelhub db fast --set hy_mt galtransl   :: 重设（其余�
 
 | 模式 | 引擎来源 |
 |---|---|
-| 标准 | `role LIKE '%translate%'` 且 `exists_=1 AND status='ok'`，顺序 = 表里的顺序（= 并列分数时的优先级） |
+| 标准 | `role LIKE '%translate%'` 且 `status='ok'`（= 盘上有文件），顺序 = 表里的顺序（= 并列分数时的优先级） |
 | 快速 | 主力 = `is_fast=1`；再等权随机抽 1 个 → 另抽 1 个复译质量最差那 10% 的行 |
 | 清洗 | `role LIKE '%clean%'` 且本机可用，再与上面的翻译引擎取交集（`gemma3_4b` 只做顶替，不参与融合） |
 
@@ -78,9 +96,11 @@ CometKiwi 批量/常驻、VAD 阈值）写在 `adapters/*.json` 的 `options` / 
 
 ```sql
 -- 缺哪些模型
-select name, label from model where status='ok' and exists_=0;
+select m.name, m.label, f.path from model m join model_file f on f.name = m.name
+where f.status = 'missing';
 -- 翻译引擎各占多少盘
-select name, round(bytes/1e9,2) as gb from model where role='translate' order by bytes desc;
+select m.name, round(f.bytes/1e9,2) as gb from model m join model_file f on f.name = m.name
+where m.role like '%translate%' order by f.bytes desc;
 ```
 
 ## 解析规则（引擎 → 文件）
@@ -104,6 +124,7 @@ select name, round(bytes/1e9,2) as gb from model where role='translate' order by
 ```json
 {
   "name": "my_model",
+  "id": "my-model-7b",
   "label": "My Model 7B",
   "roles": ["translate"],
   "aliases": ["mym"],
@@ -116,6 +137,13 @@ select name, round(bytes/1e9,2) as gb from model where role='translate' order by
 ```
 
 `roles` 是**能力标签**（可多个）：`translate` / `clean` / `asr` / `align` / `vad` / `score`。
+
+这六类**各至少要有 1 个本机可用的模型**：主管线启动前会检查（`modelhub.require_roles()`），
+缺任何一类直接退出并列出缺的角色；`python -m videosub.modelhub verify` 末尾的「角色覆盖」表可以逐类看。
+
+`id` 是入库身份（`tr` / `tr_sec` / `best` 的 `model_id`），全库唯一、只增不改：
+改它等于说「这是另一个模型」，历史译文的归属就断了。要并行试两个权重（比如换量化），
+就新建一份 `adapters/<新 slug>.json` + 新 `id`，别在原条目上改。
 例如 `qwen3-5-4b.json` 是 `["translate", "clean"]`（既翻译又清洗），
 `gemma3-4b.json`（name `gemma3_4b`，也叫 `clean_gemma`）是 `["translate", "clean"]`
 —— 4B 通用模型，既参翻译也参清洗，TranslateGemma 缺文件时还用它顶替。

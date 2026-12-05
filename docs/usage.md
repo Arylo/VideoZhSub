@@ -66,6 +66,15 @@ python cli/zhsub.py "D:\a.mp4" --polish cat_translate --polish-pct 5
 ## 其它脚本
 
 ```bat
+:: 本机体检：数据目录 / 迁移 / 六类模型 / ffmpeg 一次看完（只读；缺东西退出码 1）
+python cli/doctor.py
+python cli/doctor.py --db D:\VideoZhSub\cache\zhsub.db
+
+:: 迁移：跑掉还没跑的 / 只读看状态（主流程启动时也会自动跑一遍，并检查六类模型是否齐备）
+python cli/migrate.py
+python cli/migrate.py --status
+python cli/migrate.py --check
+
 :: 引擎体检（加载 + 翻 3 句 + 测速）；--disable-bad 给跑不起的模型标 status: disabled
 python cli/check_engines.py
 python cli/check_engines.py --engines hy_mt,galtransl

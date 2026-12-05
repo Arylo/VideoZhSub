@@ -1,5 +1,6 @@
 {
   "name": "qwen3",
+  "id": "qwen3-5-4b",
   "label": "Qwen3.5-4B",
   "roles": [
     "translate",

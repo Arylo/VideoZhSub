@@ -59,6 +59,8 @@ python zhsub.py "D:\a.mp4" --fast          :: 快速模式（主力 + 随机补�
 python zhsub.py "D:\视频目录" --recursive   :: 整个目录，多个文件夹排队
 python zhsub.py --memory-report             :: 看翻译记忆库里各引擎的均分
 python zhsub.py --print-models              :: 每个模型解析到哪个文件（排查缺模型）
+python cli/doctor.py                        :: 本机体检（目录 / 迁移 / 六类模型 / ffmpeg，缺什么直接说）
+python cli/migrate.py --status              :: 看迁移跑没跑全（主流程启动时自动跑）
 ```
 
 全部选项见 [用法](docs/usage.md)。

@@ -81,7 +81,7 @@
 | 子目录 | 内容 |
 |---|---|
 | `models/` | GGUF、NLLB 目录、CometKiwi 检查点、HF 缓存（`models/hf`） |
-| `cache/` | `zhsub.db`（唯一的库：翻译记忆库 `line/tr/best` + 模型表 `model`，WAL） |
+| `cache/` | `zhsub.db`（唯一的库：翻译记忆库 `line/tr/tr_sec/best` + 模型表 `model/model_file` + 迁移账本 `migrations`，WAL） |
 | `work/` | 每集的中间件：`audio.wav`、`payload.json`（`--clean-work` 清 audio） |
 
 产出的字幕/成片写在**源视频旁边**，不在数据目录里。

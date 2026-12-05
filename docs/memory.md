@@ -9,9 +9,25 @@
 
 | 表 | 内容 |
 |---|---|
-| `line` | 一行原文（`key` = sha1(源语种\|目标语种\|规范化原文) 去重） |
-| `tr` | 每个模型对这一行的译文 + CometKiwi 分 + 当时用的模型文件名 |
-| `best` | 这一行当前最高分的那条（分相同就不覆盖，保留先到的） |
+| `line` | 一行原文。`id` = md5(源语种\|目标语种\|规范化原文)——**id 就是内容**，不用再比对 key |
+| `tr` | 某个引擎对这一行的译文 + CometKiwi 分 + `model_id`（谁翻的）+ 时间戳 |
+| `tr_sec` | 某行 × 某模型的耗时（`line_id` + `model_id` 两个键关联；耗时属于模型，不属于引擎） |
+| `best` | 这一行当前最高分的那条（分相同就不覆盖，保留先到的）；同样记 `model_id` + 时间戳 |
+
+`tr` / `best` 各有 `created_at`（首次写入时间）与 `updated_at`（更新时间）。旧记录没有首次写入时间，迁移时用 `updated_at` 补齐。
+
+`model_id` = **适配器 json 里声明的 `id`**（见 [模型清单](models.md)），对应 `model.id`：
+换文件名、换路径、重下同一份权重，译文的归属仍然指得回去；模型没下载也有身份。
+旧库打开时，`0003_import_legacy.py` 按旧模型文件名和引擎直接换成声明 ID，不读取权重。
+
+表结构在 `videosub/migrations/*.sql`；要判断（列在不在、表在不在）或要搬数据的步骤写成 `*.py`
+（模块里一个 `up(conn, log)`）。
+按序号跑、跑过记账、不会重跑两次；两个进程同时第一次打开也只会迁一次（写锁 + 复查账本）。
+老库（自增 id + sha1 key + `tr.sec` 那版）打开时会自动升级，无需手工操作。
+想先看一眼而不动库：`python cli/migrate.py --status`（`--check` 同源，未就绪就退出码 1）。
+
+表间只有**逻辑关联**，不声明外键也不开外键：删除原文不会级联清译文，
+历史译文指向已从 catalog 删掉的模型也照样能读（只是 JOIN 不到名字）。
 
 规则：
 
@@ -36,9 +52,13 @@ python zhsub.py --memory-report
 
 ```sql
 -- 某一行所有模型的译文与分数（互评）
-SELECT l.src_text, t.engine, t.model, t.text, ROUND(t.score,3)
+SELECT l.src_text, t.engine, t.model_id, t.text, ROUND(t.score,3)
 FROM line l JOIN tr t ON t.line_id = l.id
 WHERE l.src_text LIKE '%気分が悪くて%';
+
+-- 这份译文是哪个模型的（model_id → 模型身份）
+SELECT m.label, f.path FROM model m JOIN model_file f ON f.name = m.name
+WHERE m.id = (SELECT model_id FROM best WHERE line_id = '…');
 
 -- 哪个模型最会赢
 SELECT engine, COUNT(*) FROM best GROUP BY engine ORDER BY 2 DESC;
@@ -76,15 +96,18 @@ SELECT engine, COUNT(*) FROM best GROUP BY engine ORDER BY 2 DESC;
 
 ### 每行耗时也入库
 
-`tr` 表新增 `sec` 列：一次翻译请求的耗时 ÷ 该批行数，摊到每一行（同一批的行数值相同，
-因为没法拿到单行的 token 数；这一步只是为了回答「哪个模型更吃时间」）。
+`tr_sec` 表：`(line_id, model_id) → sec`，一次翻译请求的耗时 ÷ 该批行数，摊到每一行
+（同一批的行数值相同，因为没法拿到单行的 token 数；这一步只是为了回答「哪个模型更吃时间」）。
+耗时和 `tr` 拆开存：它属于**模型**（同一引擎可以换模型），而且补测耗时不该牵动译文。
 
 ```sql
 -- 各模型平均每行耗时（秒）
-SELECT engine, COUNT(*), ROUND(AVG(sec),3) FROM tr WHERE sec IS NOT NULL GROUP BY engine;
+SELECT t.engine, COUNT(*), ROUND(AVG(s.sec),3)
+FROM tr_sec s JOIN tr t ON t.line_id = s.line_id AND t.model_id = s.model_id
+GROUP BY t.engine;
 ```
 
-`python cli/stats_episodes.py` 的表格最右列 **秒/行** 就是它；旧数据没有这一列（显示 `-`），
+`python cli/stats_episodes.py` 的表格最右列 **秒/行** 就是它；没有测到耗时的老数据（显示 `-`），
 新跑过的集才有。
 
 

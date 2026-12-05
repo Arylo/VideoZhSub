@@ -1,5 +1,6 @@
 {
   "name": "vad",
+  "id": "silero-vad",
   "label": "Silero VAD",
   "roles": [
     "vad"

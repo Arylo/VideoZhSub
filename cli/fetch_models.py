@@ -11,6 +11,7 @@ Hy-MT3 也走这里：官方已发 GGUF，按普通 GGUF 模型下载（不需�
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -23,21 +24,39 @@ import _args  # noqa: E402  （cli/_args.py）
 from videosub.utils import env
 
 env.set_default(env.HF_ENDPOINT, "https://hf-mirror.com")
-env.set_default(env.HF_HUB_ENABLE_HF_TRANSFER, "1")
+if importlib.util.find_spec("hf_transfer") is not None:   # 没装就别开，开了 hub 会直接报错
+    env.set_default(env.HF_HUB_ENABLE_HF_TRANSFER, "1")
 
-from videosub.modelhub import catalog, fetch  # noqa: E402
+from videosub import modelhub  # noqa: E402  （REQUIRED_ROLES / role_status 在包 __init__）
+from videosub.modelhub import catalog, fetch, resolve  # noqa: E402
 
 
 def main() -> int:
     args = _args.parser_for(__file__).parse_args()
 
     names = list(args.engines)
-    if args.all or not names:
+    if args.role:
+        roles = [r.strip() for r in args.role.split(",") if r.strip()]
+        known = [r for r, _ in modelhub.REQUIRED_ROLES]
+        bad = [r for r in roles if r not in known]
+        if bad:
+            print(f"[错误] 没有这些角色: {', '.join(bad)}"
+                  f"（可选: {', '.join(known)}）", file=sys.stderr)
+            return 2
+        # 一个角色可能有多个模型（翻译就有一堆），全给 fetch 去挑
+        names = [n for r in roles for n in modelhub.role_status().get(r, [])]
+    elif args.all or not names:
         names = catalog.translate_engines()
     unknown = [n for n in names if catalog.canonical(n) is None]
     if unknown:
         print(f"[错误] catalog 里没有: {', '.join(unknown)}", file=sys.stderr)
         return 2
+    names = list(dict.fromkeys(names))
+    if args.missing:
+        names = [n for n in names if resolve.resolve(n) is None]
+        if not names:
+            print("本机都齐了，不用下。")
+            return 0
     return 1 if fetch.fetch(names, dry_run=args.dry_run) else 0
 
 

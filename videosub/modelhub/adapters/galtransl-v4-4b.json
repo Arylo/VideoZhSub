@@ -1,5 +1,6 @@
 {
   "name": "galtransl",
+  "id": "galtransl-v4-4b",
   "label": "GalTransl v4 4B",
   "roles": [
     "translate"

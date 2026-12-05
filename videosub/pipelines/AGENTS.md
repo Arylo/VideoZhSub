@@ -28,6 +28,10 @@
 
 ## 必须
 
+- 主管线开跑前两道门禁（都在 `main.run()` 里、早退分支之后、`plan_for` 之前）：
+  1. `db_file.prepare()` —— 迁移跑完 + 账本核对（失败就 return 1）
+  2. `modelhub.require_roles()` —— VAD / ASR / 对齐 / 清洗 / 翻译 / 评分**各至少一个可用模型**
+  （`videosub/modelhub/__init__.py` 的 `REQUIRED_ROLES`；缺哪类报哪类）
 - 新管线：`<名字>.py` 实现 `plan(cfg, opts) -> (engines, polish|None)` 与 `process(src, ctx, opts)`，
   再在 `pipelines/__init__.py` 注册；共用步骤写进 `steps.py`
 - 日志带阶段前缀和两级缩进，进度按整 10% 节流；阶段耗时写 `run.phase`

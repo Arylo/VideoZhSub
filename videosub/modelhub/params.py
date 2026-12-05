@@ -72,25 +72,32 @@ def resolve_model_file(spec: str | None) -> str | None:
     return str(p) if p.is_file() else None
 
 
-def translate_model(cfg: dict, name: str, log_missing: bool = True) -> str | None:
-    """翻译引擎实际用哪个 GGUF。
-
-    缺文件时用适配器 json 里 `fallback` 指定的模型顶替（`translategemma` → `gemma3_4b`），
-    不会把整条翻译路断掉；其余引擎缺文件就返回 None（调用方跳过）。
-    """
+def translate_model_for(cfg: dict, name: str,
+                        log_missing: bool = True) -> tuple[str | None, str]:
+    """(路径, 真正用上的模型名)：临时顶替时，干活的是顶替那个模型，别再记原引擎的。"""
     found = resolve_model_file(engine_model(cfg, name))
     if found:
-        return found
+        return found, engine_name(name)
     alt = catalog.fallback(name)
     if not alt:
-        return None
+        return None, engine_name(name)
     path = resolve.resolve(alt)
     if path:
         if log_missing:
             log(f"  [{engine_label(name)}] 未找到对应 GGUF，临时用 "
                 f"{os.path.basename(str(path))} 顶替")
-        return str(path)
-    return None
+        return str(path), engine_name(alt)
+    return None, engine_name(name)
+
+
+def translate_model(cfg: dict, name: str, log_missing: bool = True) -> str | None:
+    """翻译引擎实际用哪个 GGUF。
+
+    缺文件时用适配器 json 里 `fallback` 指定的模型顶替（`translategemma` → `gemma3_4b`），
+    不会把整条翻译路断掉；其余引擎缺文件就返回 None（调用方跳过）。
+    要同时知道「顶替成了谁」用 `translate_model_for()`。
+    """
+    return translate_model_for(cfg, name, log_missing)[0]
 
 
 # ── 每引擎参数 ───────────────────────────────────────────────────────────────

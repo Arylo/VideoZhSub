@@ -83,8 +83,13 @@ requirements.txt    venv 依赖
   **没有引擎清单文件**，模型表扫出来就是清单
 - 没有配置层：行为用代码默认值，模型相关写在 `adapters/*.json`，本机差异只进 `.env`
   （变量名与默认值只在 `videosub/utils/env.py` 的 `SPEC`，`cli/gen_env_example.py` 生成模板）
-- 要落库的东西进 `services/`（`memory.py` / `models_db.py`）+ `db/schema/`：
-  翻译记忆、模型清单的本机状态；`db/` 只放连接、`Store` 与表结构
+- 要落库的东西进 `services/`（`memory.py` / `models_db.py`）+ `videosub/migrations/`：
+  翻译记忆、模型清单的本机状态；`db/` 只放连接、`Store` 与迁移执行器（`migrate.py`）
+- 表结构只写在 `videosub/migrations/*.sql`；需要判断（表/列在不在）或要搬数据、换算的步骤写成 `*.py`
+  （模块里一个 `up(conn, log)`）：按序号跑、每个文件一个事务、跑过的记进 `migrations` 表
+  （只追加，不改已跑过的 SQL）；引用模型一律存 `model_id`（适配器 json 里的 `id`），不存文件名
+- 主管线（标准 / `--fast`）下去就先跑迁移并核对账本，没跑全、内容变了、文件缺了都直接退出；
+  `cli/migrate.py` 是同一个入口的手动版（`--status` / `--check` 只读，不建库）
 - 缓存指纹在 `modelhub/fingerprint.py`：改了引擎选择、适配器的 prompt/options、融合策略
   都会让旧缓存失效（这是预期行为）
 
@@ -93,8 +98,10 @@ requirements.txt    venv 依赖
 根目录由 `.env` 的 `ZHSUB_HOME` 决定（默认值见 [配置](config.md)）：
 
 - 中间结果 / 缓存：`<ZHSUB_HOME>\work\<文件名>-<哈希>\`
-- 数据库：`<ZHSUB_HOME>\cache\zhsub.db`（一个库里四张表：
-  翻译记忆库 `line` / `tr` / `best` + 模型表 `model`；`python -m videosub.modelhub db sync` 刷新模型表）
+- 数据库：`<ZHSUB_HOME>\cache\zhsub.db`（一个库里七张表：
+  翻译记忆库 `line` / `tr` / `tr_sec` / `best` + 模型表 `model` / `model_file`，
+  外加迁移账本 `migrations`；表结构见 `videosub/migrations/*.sql`，刷新模型表用
+  `python -m videosub.modelhub db sync`）
 - 模型：`<ZHSUB_HOME>\models\`（下载/转换的中间件在 `models\build\`）
 
 提交代码前先看 [提交信息](commit.md) 的格式与 type / scope。

@@ -144,11 +144,21 @@ class GGUFProtocol:
 
 
 class ManualAdapter(Adapter):
-    """需要手动放文件（或从别处拷）的模型：fetch 只给提示。"""
+    """json 里有 repo + files 就能自动下；连来源都没写的只能手动放。"""
 
     def fetch(self, log=print, dry_run: bool = False) -> bool:
-        dest = resolve.models_dir() / self.meta["files"][0]
-        where = f"（来源 {self.meta['repo']}）" if self.meta.get("repo") else ""
+        repo, files = self.meta.get("repo"), self.meta.get("files") or []
+        if repo and files:
+            as_dir = self.meta.get("kind") == "dir"
+            remote = self.meta.get("remote") or files[0]
+            if dry_run:
+                log(f"[plan] {self.label}: "
+                    + (f"下载 {repo} -> {files[0]}" if as_dir else f"下载 {repo}/{remote}"))
+                return True
+            return (download.hf_snapshot(self.meta, log=log) if as_dir
+                    else download.hf_file(self.meta, log=log))
+        dest = resolve.models_dir() / files[0] if files else resolve.models_dir()
+        where = f"（来源 {repo}）" if repo else ""
         log(f"[manual] {self.label}: 需手动放到 {dest}{where}")
         return False
 

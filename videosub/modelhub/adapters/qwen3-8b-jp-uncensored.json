@@ -1,5 +1,6 @@
 {
   "name": "qwen3_jp_unc",
+  "id": "qwen3-8b-jp-uncensored",
   "label": "Qwen3-8B JP-Uncensored",
   "roles": [
     "translate"

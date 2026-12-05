@@ -1,5 +1,6 @@
 {
   "name": "nllb",
+  "id": "nllb-200-3-3b",
   "label": "NLLB-200 3.3B",
   "roles": [
     "translate"

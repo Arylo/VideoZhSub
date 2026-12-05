@@ -1,5 +1,6 @@
 {
   "name": "qwen3_jp_nsfw",
+  "id": "qwen3-8b-nsfw-jp",
   "label": "Qwen3-8B NSFW-JP",
   "roles": [
     "translate"

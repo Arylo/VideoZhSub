@@ -3,10 +3,10 @@
 一个模型的全部定义都在一个地方：
 
     adapters/hy-mt3-1-8b.py     行为：resolve / fetch / load / call
-    adapters/hy-mt3-1-8b.json   静态信息：name / label / role / repo / files / pattern / status
+    adapters/hy-mt3-1-8b.json   静态信息：name / id / label / roles / repo / files / pattern / status
 
-JSON 里的 `name` 是代码里用的键（`hy_mt`），文件名是 `label` 转 slug，两者由
-`verify` 校验（slug(label) 必须等于文件名，否则说明两半配错了）。
+JSON 里的 `name` 是代码里用的键（`hy_mt`），`id` 是**入库用的身份**（见 `model_id()`），
+文件名是 `label` 转 slug，由 `_load()` 校验（slug(label) 必须等于文件名，否则说明两半配错了）。
 
 本机实际路径由 `resolve.py` 算（并写进 `cache/zhsub.db` 的 `model` 表快照）。
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 
 ADAPTERS_DIR = Path(__file__).with_name("adapters")
 DEFAULT_KIND = "file"
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 DEFAULT_RUNNER = "gguf"
 RUNNER_DEFAULT = DEFAULT_RUNNER
 VALID_ROLES = ("translate", "clean", "asr", "align", "vad", "score")
@@ -44,9 +45,14 @@ def _load() -> dict[str, dict]:
             raise SystemExit(f"[错误] {path} 缺 name（代码里用的键，如 hy_mt）")
         if name in models:
             raise SystemExit(f"[错误] {path} 的 name={name} 和别的模型重复")
-        for field in ("label", "roles", "files", "pattern"):
+        for field in ("id", "label", "roles", "files", "pattern"):
             if not meta.get(field):
                 raise SystemExit(f"[错误] {path} 缺 {field}")
+        mid = meta["id"]
+        if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
+            raise SystemExit(f"[错误] {path.name}: id 只能是小写字母数字和 . _ -（现在是 {mid!r}）")
+        if any(m["id"] == mid for m in models.values()):
+            raise SystemExit(f"[错误] {path.name}: id={mid} 和别的模型重复（id 是入库身份，必须唯一）")
         if isinstance(meta["roles"], str):
             meta["roles"] = [meta["roles"]]
         bad = [r for r in meta["roles"] if r not in VALID_ROLES]
@@ -82,6 +88,15 @@ def canonical(name: str) -> str | None:
 def meta(name: str) -> dict | None:
     key = canonical(name)
     return MODELS.get(key) if key else None
+
+def model_id(name: str) -> str | None:
+    """入库身份：`tr` / `tr_sec` / `best` 的 `model_id` 存的就是它，对应 `model.id`。
+
+    写在适配器 json 里（固定值），不是从权重文件算的：换名、换路径、重下同一个模型
+    都不会让历史译文的归属断掉。id 一经使用不得改；要区分新的模型定义，新增适配器与 id。
+    """
+    meta_ = meta(name)
+    return meta_["id"] if meta_ else None
 
 
 def options(name: str) -> dict:

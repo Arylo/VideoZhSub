@@ -1,5 +1,6 @@
 {
   "name": "asr",
+  "id": "qwen3-asr-1-7b-ja-anime",
   "label": "Qwen3-ASR 1.7B (JA-anime)",
   "roles": [
     "asr"

@@ -1,5 +1,6 @@
 {
   "name": "gemma4_e4b",
+  "id": "gemma-4-e4b-heretic",
   "label": "Gemma-4-E4B Heretic",
   "roles": [
     "translate"

@@ -1,5 +1,6 @@
 {
   "name": "qwen35_defiant",
+  "id": "qwen3-5-9b-defiant",
   "label": "Qwen3.5-9B Defiant",
   "roles": [
     "translate"

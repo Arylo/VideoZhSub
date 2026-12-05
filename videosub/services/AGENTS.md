@@ -12,7 +12,7 @@
 
 - 禁 `os.environ.get("ZHSUB_...")`：变量名只在 `videosub/utils/env.py`，读写用 `env.get/set_default/expand`
 - 禁硬编码盘符 / `Path(__file__).parents[...]` 拼路径：只用 `env.ROOT`、`env.data_dir(...)`
-- 禁自建 `sqlite3.connect`：表结构在 `db/schema/`，读写只经 `services/memory.py` / `services/models_db.py`
+- 禁自建 `sqlite3.connect`：表结构在 `videosub/migrations/`（`.sql` 建表 + `.py` 搬数据），读写只经 `services/memory.py` / `services/models_db.py`
 - 禁 `print`：一律 `util.log`
 - 禁在模块顶层 import 重型依赖（crispasr / torch / transformers / comet / dotenv）—— 必须函数内延迟导入
 - 禁直接 `crispasr.set_gpu_backend()` / 直接写 `GGML_VK_DISABLE_COOPMAT`：只走 `asr.gpu_backend()` 和 `env.set_default`
@@ -25,7 +25,8 @@
 - 内部错误 → 记日志 + 返回 `None`/空/降级值，让其它支路继续；只有用户级错误（缺 ffmpeg、缺必需模型、配置写错）才 `SystemExit("中文提示")`
 - 长任务要能中断：循环里给进度回调或按百分比打日志，不静默卡住
 - DB 写入包在 `with self.conn:` 里；「坏了不能影响出字幕」的表用 `Store(soft=True)`，否则 `soft=False`
-- 新增表：`db/schema/<表>.py` 放 DDL，`services/<用途>.py` 放读写，路径 `env.data_dir("cache")/<名>.db`
+- 引用模型的地方一律存 `model_id`（适配器 json 里声明的 `id`），别存文件名/路径：换名换路径 id 不变
+- 新增表：`videosub/migrations/NNNN_<英文名>.sql` 放 DDL（只追加，不改已跑过的文件；要判断/搬数据的步骤写成同名 `.py`，函数 `up(conn, log)`），`services/<用途>.py` 放读写，库文件统一 `env.data_dir("cache")/zhsub.db`
 - 会话用完即放：清洗后 `release_clean_llms()`，一个视频结束 `release_llm()`
 
 ## 改动前问三句

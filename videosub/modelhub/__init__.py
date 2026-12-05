@@ -140,4 +140,34 @@ def apply(cfg: dict, log=None) -> dict:
     return cfg
 
 
-__all__ = ["catalog", "resolve", "fetch", "table", "missing", "need", "apply"]
+# 主管线跑之前必须各至少有一个可用模型的角色（角色名 → 给用户看的称呼）
+REQUIRED_ROLES = (
+    ("vad", "VAD"),
+    ("asr", "ASR"),
+    ("align", "对齐器"),
+    ("clean", "清洗"),
+    ("translate", "翻译"),
+    ("score", "评分"),
+)
+
+def role_status() -> dict[str, list[str]]:
+    """角色 → 本机**真的解析得到文件**的模型名（空列表 = 这个角色一个都没有）。
+
+    禁用（json 里 status 不是 ok）和文件缺失都不算；和真正加载时用同一套解析。
+    """
+    return {role: [n for n in catalog.by_role(role) if resolve.resolve(n)]
+            for role, _ in REQUIRED_ROLES}
+
+def require_roles() -> dict[str, list[str]]:
+    """六类模型各至少一个；缺哪类就 SystemExit（主管线启动前调）。"""
+    states = role_status()
+    missing = [f"{label}（role {role}）"
+               for role, label in REQUIRED_ROLES if not states[role]]
+    if missing:
+        raise SystemExit("[错误] 这几类模型一个都没找到：" + "、".join(missing)
+                         + f"\n  把模型放进 {resolve.models_dir()}，文件名按 adapters/*.json 的 pattern；"
+                         "\n  python -m videosub.modelhub verify 可以逐类看缺什么。")
+    return states
+
+__all__ = ["catalog", "resolve", "fetch", "table", "missing", "need", "apply",
+           "REQUIRED_ROLES", "role_status", "require_roles"]

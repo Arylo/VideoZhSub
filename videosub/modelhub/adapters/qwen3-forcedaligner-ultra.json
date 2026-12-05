@@ -1,5 +1,6 @@
 {
   "name": "aligner",
+  "id": "qwen3-forcedaligner-ultra",
   "label": "Qwen3 ForcedAligner (ultra)",
   "roles": [
     "align"

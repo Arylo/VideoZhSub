@@ -13,16 +13,38 @@ import os
 import statistics
 import time
 
-from videosub.services import memory as tmmem
 from videosub.modelhub import adapters, catalog
-from videosub.modelhub.params import (engine_cfg, engine_label, engine_layers,
-                               engine_model, engine_name, engine_prompt, translate_cfg,
-                               translate_model)
+from videosub.modelhub.params import (
+    engine_cfg,
+    engine_label,
+    engine_layers,
+    engine_model,
+    engine_name,
+    engine_prompt,
+    translate_cfg,
+    translate_model_for,
+)
 from videosub.services import llm as llm_local
-from .scoring import polish_targets
+from videosub.services import memory as tmmem
 from videosub.utils.util import _percentile, log
 
+from .scoring import polish_targets
 
+
+def _best_model_id(engine: str, index: int, fresh: dict[str, set[int]],
+                   cached: dict | None, actual: dict[str, str] | None = None) -> str | None:
+    """这一行最优该记谁的 id：这一轮真翻出来的记当前模型，命中记忆库的沿用库里那条。
+
+    不能一律记当前模型：命中记忆库的行是别的模型（别的 id）当年翻出来的，
+    记成当前的会让历史归属被覆盖；库里那条自己都不知道（NULL）就留空，不猜。
+    """
+    actual = actual or {}
+    if index in fresh.get(engine, ()):
+        return catalog.model_id(actual.get(engine, engine))
+    hit = ((cached or {}).get("engines") or {}).get(engine)
+    if hit is not None:
+        return hit.get("model_id")
+    return catalog.model_id(actual.get(engine, engine))
 
 def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
               src_code: str, tgt_code: str,
@@ -50,7 +72,8 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
     misses: dict[str, set[int]] = {}
     scores: dict[str, list[float | None]] = {}
     secs: dict[str, list[float | None]] = {}
-    models_used: dict[str, str] = {}
+    models_used: dict[str, str] = {}                     # 显示用：模型文件名/标签
+    actual_model: dict[str, str] = {}                    # 引擎 → 真正干活的模型（有顶替时不是自己）
     fresh: dict[str, set[int]] = {}
 
     def ok(name: str, index: int) -> bool:
@@ -61,8 +84,6 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         return bool((text or "").strip())
 
     # ── 记忆库 ──────────────────────────────────────────────────────────────
-    from videosub.services import memory as tmmem
-
     mem = None if ctx.get("no_memory") else tmmem.open_memory(cfg)
     cached: list[dict | None] = [None] * n_lines
     if mem is not None:
@@ -94,7 +115,6 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         strategy = BatchPipeline()
     else:
         strategy = choose(can_resident)
-    resident = strategy.resident
     log("  [管线] " + strategy.describe)
 
     def score_now(pairs: list[tuple[str, str]]) -> list[float] | None:
@@ -116,15 +136,14 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         pairs = [(texts[i], results[name][i] or "") for i in idxs]
         got = score_now(pairs)
         if got:
-            for i, score in zip(idxs, got):
+            for i, score in zip(idxs, got, strict=False):
                 scores[name][i] = score
         if mem is not None:
-            model_name = (models_used.get(name)
-                          or os.path.basename(engine_model(cfg, name) or "") or None)
+            model_id = catalog.model_id(actual_model.get(name, name))   # 入库身份：json 声明的 id
             rows: list[tuple[str, str, str, dict[str, dict], dict | None]] = [
                 (texts[i], src_flores, tgt_flores,
                  {name: {"text": results[name][i], "score": scores[name][i],
-                         "model": model_name,
+                         "model_id": model_id,
                          "sec": (secs.get(name) or [None] * n_lines)[i]}}, None)
                 for i in idxs]
             written = mem.save_many(rows)
@@ -174,8 +193,6 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got_m)]
             persist(name, sorted(fresh[name]))
         elif name in llm_engines:
-            from videosub.services import llm as llm_local
-
             label = engine_label(name)
             own_src = source_for(name)
             got: list[str | None] = [None] * n_lines
@@ -198,7 +215,8 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 log(f"  [{label}] 全部命中记忆库，跳过（{n_lines} 句）")
                 results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got)]
                 return
-            resolved = translate_model(cfg, name)
+            resolved, used = translate_model_for(cfg, name)
+            actual_model[name] = used               # 顶替来的译文，归属算顶替的模型
             if not resolved:
                 log(f"  [{label}] 跳过（还没有模型文件："
                     f"{os.path.basename(engine_model(cfg, name) or '?')}）")
@@ -219,6 +237,9 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             log(f"  [{label}] 新译 {len(need)} 句（记忆库已有 {n_lines - len(need)} 句）")
             secs[name] = [None] * n_lines
             src_list = [own_src[i] for i in need]
+            # 先挂上去（同一个 list 对象，不是副本）：策略里调 persist() 时
+            # 要能从 results 看到「这一句刚翻出来了」，否则 ok() 判定为没翻、不入库
+            results[name] = got
             # 具体怎么翻、什么时候打分入库，由两条管线各自实现
             strategy.translate(name=name, label=label, llm=llm, src_list=src_list,
                                need=need, src_code=src_code, tgt_code=tgt_code,
@@ -250,9 +271,9 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
     if primary and tcfg.get("retry_missing", True):
         bad = [i for i in range(n_lines) if not any(ok(n, i) for n in names)]
         if bad:
-            from videosub.services import llm as llm_local
-
-            llm = adapters.load(primary, cfg, log=log, path=translate_model(cfg, primary, False),
+            retry_path, retry_used = translate_model_for(cfg, primary, False)
+            actual_model[primary] = retry_used
+            llm = adapters.load(primary, cfg, log=log, path=retry_path,
                                     role="翻译", gpu_layers=engine_layers(cfg, primary),
                                     label=engine_label(primary),
                                     prompt=engine_prompt(cfg, primary))
@@ -289,7 +310,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 where.append((name, i))
         flat = score_now(pairs)
         if flat:
-            for (name, i), score in zip(where, flat):
+            for (name, i), score in zip(where, flat, strict=False):
                 scores[name][i] = score
             log(f"  [记忆] 补评分 {len(flat)} 条")
 
@@ -312,9 +333,8 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                       if plan["worst"] else "0 行（本集还没有分数）")
             log(f"  [复译] {label} 处理 {len(targets)} 行 = {detail}"
                 + (f" + 尚未翻出的 {plan['empty']} 行" if plan["empty"] else ""))
-            resolved_p = translate_model(cfg, pname)
-            from videosub.services import llm as llm_local
-
+            resolved_p, used_p = translate_model_for(cfg, pname)
+            actual_model[pname] = used_p
             if not resolved_p:
                 log(f"  [{label}] 跳过（还没有模型文件）")
             else:
@@ -351,7 +371,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
 
     # ── 择优 ────────────────────────────────────────────────────────────────
     select = str(tcfg.get("select", "cometkiwi")).lower()
-    stats: dict = {"engine": select, "wins": {k: 0 for k in names}}
+    stats: dict = {"engine": select, "wins": dict.fromkeys(names, 0)}
     order = {n: engines.index(n) if n in engines else 99 for n in names}
     force = select if select in results else None
 
@@ -383,11 +403,10 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         chosen_scores.append(None if sc is None else round(float(sc), 4))
         stats["wins"][win] += 1
         if mem is not None:
-            model_name = (models_used.get(win)
-                          or (cached[index] or {}).get("engines", {}).get(win, {}).get("model"))
+            mid = _best_model_id(win, index, fresh, cached[index], actual_model)
             best_rows.append((texts[index], src_flores, tgt_flores,
                               {"engine": win, "text": results[win][index],
-                               "score": sc, "model": model_name}))
+                               "score": sc, "model_id": mid}))
 
     if mem is not None and best_rows:
         n = mem.save_best(best_rows)

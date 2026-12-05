@@ -1,5 +1,6 @@
 {
   "name": "yollisa",
+  "id": "llama-3-vntl-yollisa-8b",
   "label": "Llama-3 VNTL Yollisa 8B",
   "roles": [
     "translate"
