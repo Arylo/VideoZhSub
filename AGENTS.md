@@ -7,6 +7,10 @@
 - 动手前先给：改哪些文件、怎么改、怎么验证。
 - 分批任务每批结束停下汇报，等我确认再继续下一批。
 
+## 注释与文档
+
+- **说明只写职责、行为与必要限制，不把修复过程留成注释或文档。** 适用于代码注释、docstring 和常规文档；不夹带开发轮次、对旧实现的纠错叙述或本次修复的临时约束。
+
 ## Git
 
 - **commit message 必须先给我二次确认**：把要提交的文件范围和完整 message 打出来，我说 OK 才提交。
@@ -33,25 +37,11 @@
   分清「确实慢」还是「卡死/崩了」再决定怎么做。
 - 长任务尽量分步跑、带进度输出；不要一个命令把整套流程跑完才发现卡在第一步。
 
-## 代码结构（长期约束）
+## 代码归属
 
-- **入口全在 `cli/`**：每个脚本一对 `<名字>.py` + `<名字>.args.py`。
-  argparse 的 `build_parser()` 只写在 `.args.py` 里，脚本用 `cli/_args.py` 的 `parser_for(__file__)` 加载；
-  **不要再把 `add_argument` 写回脚本本体**。根目录 `zhsub.py` 只是转发壳（runpy → `cli/zhsub.py`）。
-- **分层**：`utils/` 纯逻辑 → `services/` 第三方程序 / DB / 落盘 → `modelhub/`（清单 + 参数 + 模型行为）
-  → `pipelines/` 编排。上层依赖下层，不反向；细则见各目录的 `AGENTS.md`。
-- **没有配置层**：不要新增 `config/` 或读取配置文件。引擎清单来自模型表（`db sync`），
-  模型参数 / prompt 写在 `videosub/modelhub/adapters/*.json` 的 `options` / `prompt`，
-  本机差异（数据目录、ffmpeg 位置）只进 `.env`。
-- **环境变量只有一个入口**：变量名 / 默认值 / `.env` 加载都在 `videosub/utils/env.py`；
-  其它地方一律 `env.get(...)`，不得裸读 `os.environ`。`.env.example` 由 `cli/gen_env_example.py`
-  从 `env.SPEC` 生成（改完跑 `--check`）。
-- **不要指定具体模型文件**：没有 `ZHSUB_MODEL_*` 这类口子；文件放进 `<ZHSUB_HOME>/models`
-  并按适配器 json 的 `pattern` 命名。
-- **不落历史上下文**：代码、注释、文档里不出现 `VoiceStudio` / `OmniVoice` 等外部项目名，
-  也不写本地机器型号、本地模型文件清单、桌面 `.bat` 路径。路径一律用 `<ZHSUB_HOME>/…`
-  描述（绝对默认值只在 `env.SPEC` 与配置文档的总表里写一次）。
-- **改完必须验证**（在汇报里贴结果）：`compileall`；`python -m unittest discover -s tests -v`；
-  `cli/` 下各脚本 `--help`、`zhsub --print-models`；
-  `python -m videosub.modelhub db list`；缓存指纹（`modelhub/fingerprint.py`）没被无意改变；
-  涉及模型/管线的改动再做一次最小冒烟（VAD / 识别 / 翻译 / 清洗各一条）。
+全局要求 / 描述 / 约束留在这里和 `docs/`；程序或平台相关的结构与规则放各自目录的 `AGENTS.md`：
+`videosub/AGENTS.md`（入口、分层、环境变量、验证）、`videosub-cf/AGENTS.md`（远端服务约束）。
+
+- **文档与测试跟着归属走**：`docs/` 只放全局要求/描述/约束（提交信息、目录结构与开发）；
+  与程序或平台相关的文档放各区域自己的 `docs/`（如 `videosub/docs/`），测试放各自区域的 `tests/`
+  （如 `videosub/tests/`，跑 `python -m unittest discover -s videosub/tests -v`）。

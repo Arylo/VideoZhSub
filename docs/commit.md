@@ -52,7 +52,8 @@
 | `db` | `videosub/db/`：连接、schema |
 | `cli` | `cli/`：入口与命令行参数 |
 | `utils` | `videosub/utils/` |
-| `docs` | `docs/`、`README.md` |
+| `docs` | `docs/`、`videosub/docs/`、`README.md` |
+| `sync` | `videosub-cf/`、`videosub/services/remote.py`、`videosub/pipelines/sync_remote.py`、`videosub/migrations/` 同步迁移 |
 
 ## 提交前
 

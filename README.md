@@ -38,15 +38,15 @@ copy .env.example .env
 .venv\Scripts\python.exe zhsub.py "D:\a.mp4"
 ```
 
-细节见 [安装与依赖](docs/install.md) 与 [配置](docs/config.md)；Windows 的
+细节见 [安装与依赖](videosub/docs/install.md) 与 [配置](videosub/docs/config.md)；Windows 的
 `+vulkan` wheel 须按安装文档下载，不能只靠 PyPI。
 
 ### 模型准备（两平台相同）
 
-先按 [模型清单与下载](docs/models.md) 的解析规则，将 VAD、ASR、清洗、翻译模型放入
+先按 [模型清单与下载](videosub/docs/models.md) 的解析规则，将 VAD、ASR、清洗、翻译模型放入
 数据目录的 `models/`；CometKiwi 择优还需检查点、`hparams.yaml` 与离线 tokenizer 缓存。
 `python zhsub.py --print-models` 可查缺失文件；`python -m videosub.modelhub fetch hy_mt`
-可直接下载官方翻译 GGUF。标为手动下载的模型不会由此命令自动补齐。
+可直接下载官方翻译 GGUF（默认跳过已有文件，加 `--force` 才重新下载覆盖）。标为手动下载的模型不会由此命令自动补齐。
 
 ## 常用命令
 
@@ -61,21 +61,34 @@ python zhsub.py --memory-report             :: 看翻译记忆库里各引擎的
 python zhsub.py --print-models              :: 每个模型解析到哪个文件（排查缺模型）
 python cli/doctor.py                        :: 本机体检（目录 / 迁移 / 六类模型 / ffmpeg，缺什么直接说）
 python cli/migrate.py --status              :: 看迁移跑没跑全（主流程启动时自动跑）
+python cli/sync.py                         :: 手动同步远端（需 .env 配同步地址 + token）
 ```
 
-全部选项见 [用法](docs/usage.md)。
+全部选项见 [用法](videosub/docs/usage.md)。
 
 ## 文档
 
 | 文件 | 内容 |
 |---|---|
-| [安装与依赖](docs/install.md) | venv、crispasr wheel、ffmpeg/ffprobe 从哪来 |
-| [用法](docs/usage.md) | 命令行选项、生成哪些文件、快速模式、重跑与覆盖策略、并发锁 |
-| [配置](docs/config.md) | 没有配置层：`.env` 里的本机差异、环境变量总表 |
-| [流水线详解](docs/pipeline.md) | 识别 → 对齐 → 清洗融合 → 翻译 → 择优 → 烧字幕；VAD |
-| [引擎、速度与评分](docs/engines.md) | 引擎清单与体检、实测速度、CometKiwi 口径、两条管线 |
-| [模型清单与下载](docs/models.md) | `videosub/modelhub`：支持哪些模型、mapping、`list`/`verify`/`fetch` |
-| [翻译记忆库与统计](docs/memory.md) | 表结构、每集报告、跨集统计 |
-| [排错与已知限制](docs/troubleshooting.md) | 显存耗尽、Vulkan 的坑、macOS（Metal / COMET / 字体）的坑、能力边界 |
+| [项目总架构](docs/architecture.md) | 本机程序、云端服务与存储的组成部分和职责边界 |
+| [总流程图](docs/workflow.md) | 一次命令从准备到字幕、可选同步与最终退出的完整路径 |
+| [安装与依赖](videosub/docs/install.md) | venv、crispasr wheel、ffmpeg/ffprobe 从哪来 |
+| [用法](videosub/docs/usage.md) | 命令行选项、生成哪些文件、快速模式、重跑与覆盖策略、并发锁 |
+| [配置](videosub/docs/config.md) | 没有配置层：`.env` 里的本机差异、环境变量总表 |
+| [流水线详解](videosub/docs/pipeline.md) | 识别 → 对齐 → 清洗融合 → 翻译 → 择优 → 烧字幕；VAD |
+| [本地架构](videosub/docs/architecture.md) | 入口、管线、模型、服务、本地数据与可选的云端连接 |
+| [本地数据库结构](videosub/docs/database.md) | SQLite 八张当前表的字段、逻辑关系和同步编号列 |
+| [升级与恢复本地数据库](videosub/docs/upgrade.md) | 旧库备份、执行迁移、升级后核对、失败回滚与 `_old_*` 表保留 |
+| [不同流程的流程图](videosub/docs/flows.md) | 主流程、缓存与分段来源、翻译择优、快速模式、同步细分支 |
+| [引擎、速度与评分](videosub/docs/engines.md) | 引擎清单与体检、实测速度、CometKiwi 口径、两条管线 |
+| [模型清单与下载](videosub/docs/models.md) | `videosub/modelhub`：支持哪些模型、mapping、`list`/`verify`/`fetch` |
+| [翻译记忆库与统计](videosub/docs/memory.md) | 表结构、每集报告 |
+| [远端同步（可选）](videosub/docs/sync.md) | `videosub-cf` 远端库、推拉时机、失败语义、token 放 KV |
+| [云端架构](videosub-cf/docs/architecture.md) | Worker 的 HTTP 外壳、接口服务、数据访问与部署边界 |
+| [云端数据库结构](videosub-cf/docs/database.md) | D1 五张表的字段、主键、索引和同步编号关系 |
+| [云端部署与接口](videosub-cf/README.md) | Worker 的首次部署、D1/KV、接口和测试入口 |
+| [排错与已知限制](videosub/docs/troubleshooting.md) | 显存耗尽、Vulkan 的坑、macOS（Metal / COMET / 字体）的坑、能力边界 |
 | [目录结构与开发](docs/dev.md) | 代码结构（分层 / 每个目录放什么）、改动约定 |
 | [提交信息](docs/commit.md) | commit message 的格式、type / scope 清单、提交前检查 |
+| [v0.1.0 开发计划](docs/plan/v0.1.0.md) | 本版范围、发布前缺口与验收场景 |
+| [v0.2.0 开发计划](docs/plan/v0.2.0.md) | 已确认留到下一版的清理事项 |
