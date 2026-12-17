@@ -1,4 +1,4 @@
-"""单视频流程的各个「阶段」（std/fast 两条管线共用，避免 240 行抄两遍）。
+"""单视频流程的各阶段，供 standard / fast 两条管线共用。
 
 一条管线 = 按顺序调这些阶段；只有「用哪些引擎 / 要不要复译」由各管线自己决定。
 
@@ -17,22 +17,44 @@ import time
 from pathlib import Path
 
 from videosub import modelhub
-from .clean import run_cleanups
-from videosub.services.media import burn, extract_audio, probe
-from .asr import run as transcribe
-from videosub.modelhub.params import engine_label, translate_cfg
 from videosub.modelhub.fingerprint import clean_fingerprint, translate_fingerprint
-from videosub.services.subtitles import (build_cues, clean_marker_text,
-                                drop_noise_segments, find_clean_marked_srt,
-                                find_source_subtitle, geometry,
-                                merge_duplicate_segments, output_paths,
-                                read_subtitle, source_srt_path, write_ass,
-                                write_srt, write_source_srt)
-from videosub.utils.text import clean_zh, guess_language, lang_code, strip_lead_latin, to_flores
+from videosub.modelhub.params import engine_label, translate_cfg
 from videosub.services import files
-from videosub.services.subtitles import work_dir_for
-from videosub.utils.util import (_acquire_work_lock, _release_work_lock, fmt_dur, hr, log,
-                           output_mode)
+from videosub.services.media import burn, extract_audio, probe
+from videosub.services.subtitles import (
+    build_cues,
+    clean_marker_text,
+    drop_noise_segments,
+    find_clean_marked_srt,
+    find_source_subtitle,
+    geometry,
+    merge_duplicate_segments,
+    output_paths,
+    read_subtitle,
+    source_srt_path,
+    work_dir_for,
+    write_ass,
+    write_source_srt,
+    write_srt,
+)
+from videosub.utils.text import (
+    clean_zh,
+    guess_language,
+    lang_code,
+    strip_lead_latin,
+    to_flores,
+)
+from videosub.services.work_lock import acquire as _acquire_work_lock
+from videosub.services.work_lock import release as _release_work_lock
+from videosub.utils.util import (
+    fmt_dur,
+    hr,
+    log,
+    output_mode,
+)
+
+from .asr import run as transcribe
+from .clean import run_cleanups
 
 
 class VideoRun:
@@ -71,7 +93,7 @@ class VideoRun:
 
 def prepare(run: VideoRun) -> bool:
     """探测 + 找现成字幕 + 建 work 目录/加锁 + 判断缓存能不能用。False = 跳过这个视频。"""
-    src, cfg, opts = run.src, run.cfg, run.opts
+    src, cfg = run.src, run.cfg
     hr(f"■ {src.name}")
     run.out_srt, run.out_video = output_paths(src, cfg)
 
@@ -86,8 +108,6 @@ def prepare(run: VideoRun) -> bool:
         return False
 
     work = work_dir_for(src, cfg)
-    if opts.redo and work.is_dir():
-        shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     run.work = work
     run.cache = work / "transcript.json"
@@ -106,14 +126,14 @@ def prepare(run: VideoRun) -> bool:
     run.fp = translate_fingerprint(cfg)
     run.clean_fp = clean_fingerprint(cfg)
     cache = run.cache
-    if cache.is_file() and not opts.redo:
+    if cache.is_file():
         try:
             old_payload = files.read_json(cache)
         except (OSError, ValueError):
             old_payload = None
         if old_payload and old_payload.get("fp") == run.fp \
                 and old_payload.get("clean_fp") == run.clean_fp:
-            log("  复用上次的识别/翻译结果 (加 --redo 可强制重跑)")
+            log("  复用上次的识别/翻译结果")
             run.payload = old_payload
         elif old_payload and old_payload.get("segments"):
             run.reuse_clean = old_payload.get("clean_fp") == run.clean_fp
@@ -126,14 +146,14 @@ def prepare(run: VideoRun) -> bool:
 
 def load_segments(run: VideoRun) -> bool:
     """拿到带时间轴的分段：清洗标记命中 / 缓存 / 现成字幕 / 抽音频 + ASR。False = 跳过。"""
-    src, cfg, opts = run.src, run.cfg, run.opts
+    src, cfg = run.src, run.cfg
     info = run.info
     _t = time.time()
     assert run.work is not None, "prepare() 没设 work"
     if run.payload is None:
         wav = run.work / "audio.wav"
         # 原语言字幕里带着「上一轮是哪些模型清洗的」标记：指纹一致就直接跳过清洗
-        marked = find_clean_marked_srt(src) if not opts.redo else None
+        marked = find_clean_marked_srt(src)
         if marked and marked[1] == run.clean_fp:
             run.reuse_clean = True
             log(f"  [1/3] 已有原语言字幕且清洗指纹一致（{marked[1]}）："
@@ -354,13 +374,15 @@ def write_outputs(run: VideoRun) -> bool:
     if mode == "srt":
         print_report(run.src, report, len(segs), len(cues),
                      run.payload.get("clean"), run.payload.get("phases"), segs)
-        _release_work_lock(run.work)
-        if not cfg.get("keep_work", True):
-            shutil.rmtree(run.work, ignore_errors=True)
+        try:
+            if not cfg.get("keep_work", True):
+                shutil.rmtree(run.work, ignore_errors=True)
+        finally:
+            _release_work_lock(run.work)
         return True
 
-    if run.out_video.is_file() and not opts.redo:
-        log(f"  [烧字幕] 成片已存在，跳过重烧（--redo 可覆盖）: {run.out_video.name}")
+    if run.out_video.is_file():
+        log(f"  [烧字幕] 成片已存在，跳过重烧: {run.out_video.name}")
         _release_work_lock(run.work)
         print_report(run.src, report, len(segs), len(cues),
                      run.payload.get("clean"), run.payload.get("phases"), segs)
@@ -371,10 +393,12 @@ def write_outputs(run: VideoRun) -> bool:
     log(f"  [烧字幕] {cues[0]['text'][:24]}…  共 {len(cues)} 条")
     burn(run.ctx["ffmpeg"], run.src, str(ass_path), run.out_video, info, cfg)
     log(f"  ✔ 成片: {run.out_video}  ({run.out_video.stat().st_size / 1024 / 1024:.1f} MB)")
-    _release_work_lock(run.work)
     print_report(run.src, report, len(segs), len(cues),
                  run.payload.get("clean"), run.payload.get("phases"), segs)
 
-    if not cfg.get("keep_work", True):
-        shutil.rmtree(run.work, ignore_errors=True)
+    try:
+        if not cfg.get("keep_work", True):
+            shutil.rmtree(run.work, ignore_errors=True)
+    finally:
+        _release_work_lock(run.work)
     return True

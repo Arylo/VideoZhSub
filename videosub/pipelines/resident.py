@@ -7,10 +7,8 @@ from __future__ import annotations
 
 from videosub.utils.util import log
 
-from .base import Pipeline
 
-
-class ResidentPipeline(Pipeline):
+class ResidentPipeline:
     key = "resident"
     resident = True
     describe = "CometKiwi 常驻：翻一批 → 评分 → 入库（逐批）"

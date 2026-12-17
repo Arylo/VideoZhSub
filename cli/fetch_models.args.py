@@ -12,6 +12,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--dry-run", action="store_true", help="只打印计划，不下载")
     ap.add_argument("--role", metavar="ROLE[,ROLE]",
                     help="按角色下：vad,asr,align,clean,translate,score（逗号分隔）")
-    ap.add_argument("--missing", action="store_true",
-                    help="只下本机还没有的（配合 --role 或名字用）")
+    ap.add_argument("--force", action="store_true",
+                    help="不跳过已有模型，重新下载并覆盖")
     return ap

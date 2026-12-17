@@ -25,7 +25,7 @@
 - 内部错误 → 记日志 + 返回 `None`/空/降级值，让其它支路继续；只有用户级错误（缺 ffmpeg、缺必需模型、配置写错）才 `SystemExit("中文提示")`
 - 长任务要能中断：循环里给进度回调或按百分比打日志，不静默卡住
 - DB 写入包在 `with self.conn:` 里；「坏了不能影响出字幕」的表用 `Store(soft=True)`，否则 `soft=False`
-- 引用模型的地方一律存 `model_id`（适配器 json 里声明的 `id`），别存文件名/路径：换名换路径 id 不变
+- 引用模型的地方一律存 `model_id`（适配器 json 里声明的 26 位 ULID `id`），别存文件名/路径：换名换路径 id 不变
 - 新增表：`videosub/migrations/NNNN_<英文名>.sql` 放 DDL（只追加，不改已跑过的文件；要判断/搬数据的步骤写成同名 `.py`，函数 `up(conn, log)`），`services/<用途>.py` 放读写，库文件统一 `env.data_dir("cache")/zhsub.db`
 - 会话用完即放：清洗后 `release_clean_llms()`，一个视频结束 `release_llm()`
 

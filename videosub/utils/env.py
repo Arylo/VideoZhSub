@@ -34,7 +34,7 @@ FONT_DIR = ROOT / "assets" / "fonts"
 _PERCENT_VAR = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
 
 # ── 变量名 ───────────────────────────────────────────────────────────────────
-# 数据目录只有一个 ZHSUB_HOME；models / cache / work 都是它的子目录（不再单独设变量）。
+# 数据根目录为 ZHSUB_HOME；models / cache / work 均为其固定子目录。
 HOME = "ZHSUB_HOME"
 
 FFMPEG = "ZHSUB_FFMPEG"
@@ -44,12 +44,14 @@ FFMPEG_DIR = "ZHSUB_FFMPEG_DIR"
 HF_HOME = "HF_HOME"
 HF_ENDPOINT = "HF_ENDPOINT"
 HF_HUB_ENABLE_HF_TRANSFER = "HF_HUB_ENABLE_HF_TRANSFER"
+HF_HUB_ENABLE_XET = "HF_HUB_ENABLE_XET"
+HF_HUB_DISABLE_XET = "HF_HUB_DISABLE_XET"
 HF_HUB_OFFLINE = "HF_HUB_OFFLINE"
 TRANSFORMERS_OFFLINE = "TRANSFORMERS_OFFLINE"
 TRANSFORMERS_VERBOSITY = "TRANSFORMERS_VERBOSITY"
 GGML_VK_DISABLE_COOPMAT = "GGML_VK_DISABLE_COOPMAT"
 
-# ZHSUB_HOME 下的固定子目录（只用目录名，不再有同名环境变量）
+# ZHSUB_HOME 下的固定子目录名
 SUBDIRS = ("models", "cache", "work")
 
 # 兼容常见的通用写法（别的工具也这么叫）
@@ -140,9 +142,15 @@ def set_default(key: str, value: str) -> str:
     return os.environ.setdefault(key, str(value))
 
 
+def snapshot() -> dict[str, str]:
+    """当前环境的独立副本，供子进程继承与覆盖。"""
+    return dict(os.environ)
+
+
 def apply_defaults() -> None:
-    """ZHSUB_HOME 没配就补默认值，配了的也统一成当前平台的斜杠。"""
-    os.environ[HOME] = os.path.normpath(_raw(os.environ.get(HOME) or str(default_home())))
+    """ZHSUB_HOME 没配就补默认值，配了的也统一成绝对路径和当前平台的斜杠。"""
+    os.environ[HOME] = os.path.abspath(
+        os.path.normpath(_raw(os.environ.get(HOME) or str(default_home()))))
 
 
 def data_dir(kind: str = "") -> Path:
@@ -183,7 +191,7 @@ def font_family() -> str:
 
 
 # ── 文档 / .env.example 的唯一来源 ────────────────────────────────────────────
-# group 决定 .env.example 分几节；default/note 同时喂给 docs/config.md 的环境变量表。
+# group 决定 .env.example 分几节；default/note 同时喂给 videosub/docs/config.md 的环境变量表。
 SPEC: tuple[dict, ...] = (
     {"group": "数据目录", "key": HOME, "sample": "~/VideoZhSub",
      "default": "Windows: %LOCALAPPDATA%\\VideoZhSub；macOS: ~/Library/Application Support/VideoZhSub",
@@ -203,6 +211,10 @@ SPEC: tuple[dict, ...] = (
      "default": "官方地址", "note": "下载镜像（cli/fetch_models.py 默认用镜像）"},
     {"group": "HuggingFace / 运行期", "key": HF_HUB_ENABLE_HF_TRANSFER, "sample": "1",
      "default": "1（fetch_models 设）", "note": "多线程下载，需要 hf_transfer；出问题就设 0"},
+    {"group": "HuggingFace / 运行期", "key": HF_HUB_ENABLE_XET, "sample": "0",
+     "default": "0", "note": "下载器 Xet 开关；1/true/yes 允许使用，镜像下载建议保持关闭"},
+    {"group": "HuggingFace / 运行期", "key": HF_HUB_DISABLE_XET, "sample": "1",
+     "default": "1（未启用 Xet 时）", "note": "HuggingFace Hub 禁用 Xet；显式设置优先于下载器默认值"},
     {"group": "HuggingFace / 运行期", "key": HF_HUB_OFFLINE, "sample": "1",
      "default": "1（prepare_hf_env 设）", "note": "断网也不去问 HuggingFace"},
     {"group": "HuggingFace / 运行期", "key": TRANSFORMERS_OFFLINE, "sample": "1",
@@ -212,6 +224,12 @@ SPEC: tuple[dict, ...] = (
     {"group": "HuggingFace / 运行期", "key": GGML_VK_DISABLE_COOPMAT, "sample": "1",
      "default": "1（走 Vulkan 时）",
      "note": "部分 AMD 核显（RDNA3）开 coopmat 会崩，别设成 0；Metal 不读这个"},
+    {"group": "远端同步", "key": "ZHSUB_SYNC_URL",
+     "sample": "https://videosub-cf.<account>.workers.dev", "default": "",
+     "note": "videosub-cf 地址；与 ZHSUB_SYNC_TOKEN 同时非空才启用远端同步"},
+    {"group": "远端同步", "key": "ZHSUB_SYNC_TOKEN",
+     "sample": "与 Cloudflare KV 里 token 一致", "default": "",
+     "note": "拉取远端记忆库 / 回推新数据的鉴权 token"},
 )
 
 
@@ -244,7 +262,7 @@ def render_env_example() -> str:
 
 
 def render_doc_table() -> str:
-    """按 SPEC 生成 docs/config.md 里的 markdown 表。"""
+    """按 SPEC 生成 videosub/docs/config.md 里的 markdown 表。"""
     rows = ["| 变量 | 默认 | 作用 |", "|---|---|---|"]
     for row in SPEC:
         rows.append(f"| `{row['key']}` | {row['default']} | {row['note']} |")

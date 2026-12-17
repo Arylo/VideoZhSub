@@ -1,6 +1,6 @@
 {
   "name": "translategemma",
-  "id": "translategemma-4b",
+  "id": "01M9YH80Y4H4BWN0BET9YVDPPP",
   "label": "TranslateGemma 4B",
   "roles": [
     "translate",
@@ -20,6 +20,5 @@
   "pattern": [
     "translategemma-*-Q4_K_M.gguf",
     "translategemma-*.gguf"
-  ],
-  "fallback": "gemma3_4b"
+  ]
 }

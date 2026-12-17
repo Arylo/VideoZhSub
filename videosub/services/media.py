@@ -4,20 +4,32 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from videosub.utils import env
 from videosub.utils.util import fmt_dur, log
 
-def run_quiet(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
+PROBE_TIMEOUT = 60.0
+EXTRACT_TIMEOUT = 1800.0
+BURN_STALL_TIMEOUT = 120.0
+
+
+def run_quiet(cmd: list[str], cwd: str | None = None,
+              timeout: float | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, encoding="utf-8", errors="replace")
+                          text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
-def probe(ffprobe: str, src: Path) -> dict:
-    cp = run_quiet([ffprobe, "-v", "error", "-print_format", "json",
-                    "-show_format", "-show_streams", str(src)])
+def probe(ffprobe: str, src: Path, timeout: float | None = None) -> dict:
+    if timeout is None:
+        timeout = PROBE_TIMEOUT
+    try:
+        cp = run_quiet([ffprobe, "-v", "error", "-print_format", "json",
+                        "-show_format", "-show_streams", str(src)], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"[错误] ffprobe 超时（{timeout:g} 秒）:\n{src}") from None
     if cp.returncode != 0:
         raise SystemExit(f"[错误] ffprobe 打不开该文件:\n{cp.stdout.strip()[:600]}")
     try:
@@ -67,42 +79,76 @@ def probe(ffprobe: str, src: Path) -> dict:
     }
 
 
-def extract_audio(ffmpeg: str, src: Path, dst: Path) -> None:
+def extract_audio(ffmpeg: str, src: Path, dst: Path,
+                  timeout: float | None = None) -> None:
+    if timeout is None:
+        timeout = EXTRACT_TIMEOUT
     dst.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(src),
            "-vn", "-map", "0:a:0", "-ac", "1", "-ar", "16000",
            "-c:a", "pcm_s16le", str(dst)]
-    cp = run_quiet(cmd)
+    try:
+        cp = run_quiet(cmd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"[错误] 抽取音频超时（{timeout:g} 秒）:\n{src}") from None
     if cp.returncode != 0 or not dst.is_file():
         raise SystemExit(f"[错误] 抽取音频失败:\n{cp.stdout.strip()[-800:]}")
 
 
-def run_with_progress(cmd: list[str], cwd: str, total: float, label: str) -> subprocess.CompletedProcess:
-    """跑 ffmpeg 并用 -progress 显示百分比。"""
+def run_with_progress(cmd: list[str], cwd: str, total: float, label: str,
+                      stall_timeout: float | None = None) -> subprocess.CompletedProcess:
+    """跑 ffmpeg 并用 -progress 显示百分比；无输出超时会结束进程并返回非零结果。"""
+    if stall_timeout is None:
+        stall_timeout = BURN_STALL_TIMEOUT
     started = time.time()
     last = -1.0
     lines: list[str] = []
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
     assert proc.stdout is not None
-    for line in proc.stdout:
-        line = line.strip()
-        if not line:
-            continue
-        lines.append(line)
-        if line.startswith(("out_time_us=", "out_time_ms=")):
-            try:
-                done = int(line.split("=", 1)[1]) / 1_000_000.0
-            except ValueError:
+    last_output = time.monotonic()
+    done = threading.Event()
+    stalled = False
+
+    def watch() -> None:
+        nonlocal stalled
+        while not done.wait(min(1.0, stall_timeout)):
+            if time.monotonic() - last_output >= stall_timeout:
+                stalled = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                return
+
+    watcher = threading.Thread(target=watch, name="ffmpeg-stall-watch", daemon=True)
+    watcher.start()
+    try:
+        for raw in proc.stdout:
+            last_output = time.monotonic()
+            line = raw.strip()
+            if not line:
                 continue
-            if total > 0:
-                pct = min(100.0, done / total * 100.0)
-                if pct - last >= 5.0:
-                    last = pct
-                    elapsed = time.time() - started
-                    eta = elapsed / max(pct, 0.1) * (100 - pct)
-                    log(f"    {label} {pct:5.1f}%  已用 {fmt_dur(elapsed)}  预计剩余 {fmt_dur(eta)}")
-    proc.wait()
+            lines.append(line)
+            if line.startswith(("out_time_us=", "out_time_ms=")):
+                try:
+                    done_s = int(line.split("=", 1)[1]) / 1_000_000.0
+                except ValueError:
+                    continue
+                if total > 0:
+                    pct = min(100.0, done_s / total * 100.0)
+                    if pct - last >= 5.0:
+                        last = pct
+                        elapsed = time.time() - started
+                        eta = elapsed / max(pct, 0.1) * (100 - pct)
+                        log(f"    {label} {pct:5.1f}%  已用 {fmt_dur(elapsed)}  预计剩余 {fmt_dur(eta)}")
+        proc.wait()
+    finally:
+        done.set()
+        watcher.join()
+        proc.stdout.close()
+    if stalled:
+        lines.append(f"[超时] 连续 {stall_timeout:g} 秒没有进度，已结束进程")
     return subprocess.CompletedProcess(cmd, proc.returncode, "\n".join(lines), "")
 
 
@@ -153,14 +199,17 @@ def _ass_filter(ass_name: str, cfg: dict) -> str:
 
 
 def burn(ffmpeg: str, src: Path, ass_name: str, out: Path, info: dict, cfg: dict) -> None:
+    src = Path(src).resolve()
+    ass = Path(ass_name).resolve()
+    out = Path(out).resolve()
     vcfg = cfg.get("video", {})
     qp = int(vcfg.get("qp", 20))
     crf = int(vcfg.get("crf", 20))
     preset = str(vcfg.get("preset", "medium"))
     encoder = str(vcfg.get("encoder") or default_encoder())
     fallback = str(vcfg.get("fallback_encoder", "libx264"))
-    workdir = str(Path(ass_name).parent)
-    sub_filter = _ass_filter(ass_name, cfg)
+    workdir = str(ass.parent)
+    sub_filter = _ass_filter(str(ass), cfg)
 
     def build(enc: str) -> list[str]:
         cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(src),
@@ -194,4 +243,3 @@ def burn(ffmpeg: str, src: Path, ass_name: str, out: Path, info: dict, cfg: dict
         if cp.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
             raise SystemExit(f"[错误] 生成成片失败:\n{cp.stdout.strip()[-1200:]}")
     log(f"  成片完成, 用时 {time.time() - started:.0f}s")
-

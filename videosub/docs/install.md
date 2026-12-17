@@ -1,6 +1,6 @@
 # 安装与依赖
 
-> [← 返回 README](../README.md) · [模型清单与下载](models.md) · [配置（.env 与环境变量）](config.md)
+> [← 返回 README](../../README.md) · [模型清单与下载](models.md) · [配置（.env 与环境变量）](config.md)
 
 ## 依赖
 
@@ -13,8 +13,9 @@
     unbabel-comet==2.2.7 + entmax # CometKiwi 打分（多引擎择优时才加载）
     setuptools<81             # unbabel-comet 依赖 pkg_resources
     zhconv                    # 简繁转换
+    filelock>=3.20            # 本地同步的跨平台文件锁
     python-dotenv             # 读 .env（没装也能跑，走内置解析）
-    torch / transformers / sentencepiece   # 只有启用 NLLB 时才需要（现在闲置）
+    torch / transformers / sentencepiece   # 只有启用 NLLB 时才需要
 ```
 
 CrispASR 的版本统一锁 0.8.55，`requirements.txt` 用平台 marker 选构建，下载源不写进依赖文件。

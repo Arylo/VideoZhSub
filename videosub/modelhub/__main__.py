@@ -139,7 +139,8 @@ def cmd_db_list(args) -> int:
         return 1 if empty else 0
     print(f"{'name':16} {'role':20} {'状态':6} {'model id':10} {'大小GB':>8}  路径")
     for r in rows:
-        state = {"ok": "OK", "disabled": "禁用"}.get(r["status"], "缺失")
+        state = {"ok": "OK", "pending": "待体检", "error": "体检失败",
+                 "disabled": "禁用", "missing": "缺失"}.get(r["status"], r["status"])
         gb = f"{r['bytes'] / 1e9:8.2f}" if r["bytes"] else "       -"
         print(f"{r['name']:16} {r['role']:20} {state:6} {(r['id'] or '-')[:8]:10} {gb}  "
               f"{r['path'] or '-'}")
@@ -166,7 +167,7 @@ def cmd_fetch(args) -> int:
     names = list(args.engines)
     if args.all or not names:
         names = catalog.translate_engines()
-    bad = fetch.fetch(names, dry_run=args.dry_run)
+    bad = fetch.fetch(names, dry_run=args.dry_run, force=args.force)
     return 1 if bad else 0
 
 
@@ -211,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("engines", nargs="*")
     p.add_argument("--all", action="store_true", help="所有启用的翻译引擎")
     p.add_argument("--dry-run", action="store_true", help="只打印计划")
+    p.add_argument("--force", action="store_true", help="重新下载并覆盖已有模型")
     p.set_defaults(func=cmd_fetch)
 
     args = ap.parse_args(argv)

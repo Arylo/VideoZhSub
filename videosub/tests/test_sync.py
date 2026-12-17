@@ -1,0 +1,985 @@
+"""云端同步本地层回归：传输重试、整条 rev、账本、推送回写与主流程时机。"""
+
+from __future__ import annotations
+
+import http.client
+import io
+import os
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+from videosub.pipelines import best, sync_remote
+from videosub.pipelines.push_remote_reject import RejectRun
+from videosub.services import memory as tmmem
+from videosub.services import remote
+
+
+class FakeApi:
+    """只模拟 wire 层；协议细节由服务端的 Vitest 覆盖。"""
+
+    CHUNK = remote.CHUNK
+    RemoteError = remote.RemoteError
+
+    def __init__(self):
+        self.stats: list[tuple] = []
+        self.pulls: list[tuple] = []
+        self.pushes: list[tuple] = []
+        self.stat_handler = lambda table, model_id, local_rev: None
+        self.pull_handler = lambda table, model_id, rev, cursor: {
+            "rows": [], "cursor": None, "nextRev": None}
+        self.push_handler = lambda table, model_id, rows: {
+            "rev": None, "results": []}
+
+    def enabled(self) -> bool:
+        return True
+
+    def stat(self, table, model_id=None, local_rev=None):
+        self.stats.append((table, model_id, local_rev))
+        return self.stat_handler(table, model_id, local_rev)
+
+    def pull(self, table, model_id, rev, cursor=None):
+        self.pulls.append((table, model_id, rev, cursor))
+        return self.pull_handler(table, model_id, rev, cursor)
+
+    def push(self, table, model_id, rows):
+        self.pushes.append((table, model_id, rows))
+        return self.push_handler(table, model_id, rows)
+
+
+class SyncLocalBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = Path(self._tmp.name) / "zhsub.db"
+        self.mem = tmmem.Memory(self.db_path)
+        assert self.mem.usable, self.mem.error
+        self.addCleanup(self.mem.close)
+
+    def use_fake(self, fake: FakeApi):
+        patcher = mock.patch.object(sync_remote, "remote", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def add_line(self, lid="line-1", text="原文", lang="ja", tgt="zh", created=1.0):
+        self.mem.db.execute(
+            "INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at) VALUES (?,?,?,?,?)",
+            (lid, text, lang, tgt, created))
+        self.mem.db.commit()
+        return lid
+
+    def add_tr(self, lid, model_id="m1", text="本地译文", score=90.0, updated=20.0,
+               engine="e"):
+        self.mem.db.execute(
+            """INSERT INTO tr(line_id, model_id, engine, text, score, created_at,
+                               updated_at) VALUES (?,?,?,?,?,?,?)""",
+            (lid, model_id, engine, text, score, 1.0, updated))
+        self.mem.db.commit()
+
+    def tr_row(self, lid, model_id="m1"):
+        return self.mem.db.execute(
+            "SELECT text, score, rev FROM tr WHERE line_id=? AND model_id=?",
+            (lid, model_id)).fetchone()
+
+
+class MemorySyncTests(SyncLocalBase):
+    def test_pending_pull_high_score_survives_and_lower_one_is_replaced(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="本地高分", score=90.0, updated=20.0)
+        row = {"line_id": lid, "model_id": "m1", "engine": "e", "text": "云端低分",
+               "score": 80.0, "created_at": 1.0, "updated_at": 30.0}
+        self.mem.apply_pull("tr", "m1", "R1", [row])
+        self.assertEqual(tuple(self.tr_row(lid)), ("本地高分", 90.0, None))
+        # 行本地保留不影响这次 pull 已成功处理完；游标仍向前。
+        self.assertEqual(self.mem.local_rev("tr:m1"), "R1")
+
+        row.update(text="云端高分", score=95.0)
+        self.mem.apply_pull("tr", "m1", "R2", [row])
+        self.assertEqual(tuple(self.tr_row(lid)), ("云端高分", 95.0, "R2"))
+
+    def test_equal_score_uses_updated_at_and_server_wins_exact_tie(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="本地译文", score=90.0, updated=20.0)
+        row = {"line_id": lid, "model_id": "m1", "engine": "e", "text": "云端旧时间",
+               "score": 90.0, "created_at": 1.0, "updated_at": 10.0}
+        self.mem.apply_pull("tr", "m1", "R1", [row])
+        self.assertEqual(tuple(self.tr_row(lid)), ("本地译文", 90.0, None))
+        row["updated_at"] = 20.0
+        self.mem.apply_pull("tr", "m1", "R2", [row])
+        self.assertEqual(tuple(self.tr_row(lid)), ("云端旧时间", 90.0, "R2"))
+
+    def test_push_writeback_guard_leaves_changed_local_row_pending(self):
+        lid = self.add_line()
+        submitted = self.mem.pending_lines()
+        self.mem.db.execute("UPDATE line SET src_text='本地刚改' WHERE id=?", (lid,))
+        self.mem.db.commit()
+        handled = self.mem.writeback_push(
+            "line", None, submitted, [{"id": lid, "status": "written", "rev": "P1"}])
+        self.assertEqual(handled["written"], 0)
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT rev FROM line WHERE id=?", (lid,)).fetchone()[0])
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT 1 FROM rev WHERE rev='P1'").fetchone())
+
+    def test_push_ledger_not_written_when_one_written_row_guard_fails(self):
+        self.add_line("a")
+        submitted = self.mem.pending_lines()
+        self.mem.db.execute("UPDATE line SET src_text='变了' WHERE id='a'")
+        self.mem.db.commit()
+        self.mem.writeback_push(
+            "line", None, submitted,
+            [{"id": "a", "status": "unchanged", "rev": "old"},
+             {"id": "a", "status": "written", "rev": "P1"}])
+        # 同一 id 不会被服务端重复返回；这里只证明账本记账按“全部 written 写回”判定，
+        # 不因最后一条无效成功状态凭空多记编号。
+        self.assertIsNone(self.mem.db.execute("SELECT 1 FROM rev WHERE rev='P1'").fetchone())
+
+    def test_conflict_is_queued_and_targeted_pull_does_not_move_local_rev(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="本地低分", score=10.0)
+        submitted = self.mem.pending_trs("m1")
+        handled = self.mem.writeback_push(
+            "tr", "m1", submitted,
+            [{"id": lid, "status": "conflict", "rev": "S1"}])
+        self.assertEqual(handled["written"], 0)
+        self.assertEqual(self.mem.sync_conflicts, {"tr:m1": {lid: "S1"}})
+        self.assertEqual(tuple(self.tr_row(lid)), ("本地低分", 10.0, None))
+        winning = {"line_id": lid, "model_id": "m1", "engine": "e", "text": "云端胜",
+                   "score": 99.0, "created_at": 1.0, "updated_at": 2.0}
+        self.mem.apply_pull("tr", "m1", "S1", [winning], record=False)
+        self.assertEqual(tuple(self.tr_row(lid)), ("云端胜", 99.0, "S1"))
+        self.assertEqual(self.mem.sync_conflicts, {})
+        self.assertIsNone(self.mem.local_rev("tr:m1"))
+
+    def test_apply_pull_line_content_mismatch_rolls_back_whole_rev(self):
+        lid = self.add_line("a")
+        good = {"id": "b", "src_text": "B", "src_lang": "ja", "tgt_lang": "zh",
+                "created_at": 1.0}
+        bad = {"id": lid, "src_text": "不是原文", "src_lang": "ja", "tgt_lang": "zh",
+               "created_at": 1.0}
+        with self.assertRaises(ValueError):
+            self.mem.apply_pull("line", None, "R1", [good, bad])
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM line").fetchone()[0], 1)
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT 1 FROM rev WHERE rev='R1'").fetchone())
+
+    def test_apply_pull_line_accepts_different_created_at_metadata(self):
+        lid = self.add_line("a", created=1.0)
+        incoming = {"id": lid, "src_text": "原文", "src_lang": "ja", "tgt_lang": "zh",
+                    "created_at": 2.0}
+        self.mem.apply_pull("line", None, "R1", [incoming])
+        row = self.mem.db.execute(
+            "SELECT src_text, src_lang, tgt_lang, created_at, rev FROM line WHERE id=?",
+            (lid,)).fetchone()
+        self.assertEqual(tuple(row), ("原文", "ja", "zh", 2.0, "R1"))
+        self.assertEqual(self.mem.local_rev("line"), "R1")
+        self.assertEqual(self.mem.pending_lines(), [])
+
+    def test_tr_identity_is_line_and_model(self):
+        self.mem.save_many([("原文", "ja", "zh",
+                             {"e1": {"text": "译一", "score": 80, "model_id": "m1"}},
+                             None)])
+        self.mem.save_many([("原文", "ja", "zh",
+                             {"e2": {"text": "译二", "score": 90, "model_id": "m2"}},
+                             None)])
+        lid = self.mem.db.execute("SELECT id FROM line").fetchone()[0]
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM tr WHERE line_id=?", (lid,)).fetchone()[0], 2)
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM tr WHERE line_id=? AND model_id='m1'", (lid,)
+        ).fetchone()[0], 1)
+
+    def test_model_pull_uses_id_and_rejects_inconsistent_name_mapping(self):
+        row = {"name": "hy_mt", "id": "01M9YH80Y094196CV5SQWZK1J0", "label": "Hy-MT3",
+               "role": "translate,clean", "updated_at": 9.0}
+        self.mem.apply_pull("model", None, "MR1", [row])
+        self.assertEqual(tuple(self.mem.db.execute(
+            "SELECT id, name, label, role, updated_at, rev FROM model").fetchone()),
+            ("01M9YH80Y094196CV5SQWZK1J0", "hy_mt", "Hy-MT3", "translate,clean", 9.0, "MR1"))
+
+        row.update(label="Hy-MT3 new", updated_at=10.0)
+        self.mem.apply_pull("model", None, "MR2", [row])
+        self.assertEqual(tuple(self.mem.db.execute(
+            "SELECT label, rev FROM model WHERE id='01M9YH80Y094196CV5SQWZK1J0'").fetchone()),
+            ("Hy-MT3 new", "MR2"))
+
+        bad = {"name": "hy_mt", "id": "different-id", "label": "bad",
+               "role": "translate", "updated_at": 11.0}
+        with self.assertRaises(ValueError):
+            self.mem.apply_pull("model", None, "MR3", [bad])
+        self.assertEqual(tuple(self.mem.db.execute(
+            "SELECT id, rev FROM model WHERE name='hy_mt'").fetchone()),
+            ("01M9YH80Y094196CV5SQWZK1J0", "MR2"))
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT 1 FROM rev WHERE rev='MR3'").fetchone())
+
+    def test_score_update_uses_model_id_even_when_engine_name_is_shared(self):
+        lid = self.add_line()
+        self.add_tr(lid, model_id="m1", engine="shared", score=None)
+        self.add_tr(lid, model_id="m2", engine="shared", score=None)
+        missing = self.mem.missing_scores()
+        self.assertEqual({(row["line_id"], row["model_id"]) for row in missing},
+                         {(lid, "m1"), (lid, "m2")})
+        self.assertEqual(self.mem.set_scores([(lid, "m1", 91.0)]), 1)
+        self.assertEqual(self.mem.db.execute(
+            "SELECT score FROM tr WHERE line_id=? AND model_id='m1'", (lid,)).fetchone()[0],
+            91.0)
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT score FROM tr WHERE line_id=? AND model_id='m2'", (lid,)).fetchone()[0])
+
+
+class BestSyncPolicyTests(SyncLocalBase):
+    """本地正常路径都能写 best；新拉取的远端修订直接覆盖，没新修订保留本地。"""
+
+    def _best(self):
+        return tuple(self.mem.db.execute(
+            "SELECT engine, model_id, text, score, rev FROM best").fetchone())
+
+    def test_transport_ready_does_not_gate_save_save_best_or_recompute_best(self):
+        self.use_fake(FakeApi())
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.assertTrue(self.mem.transport_ok)
+        self.mem.save(
+            "原文", "ja", "zh",
+            {"hy_mt": {"model_id": "m1", "text": "候选译文", "score": 90.0}},
+            {"engine": "hy_mt", "model_id": "m1", "text": "本地首选", "score": 93.0})
+        self.assertEqual(self._best(), ("hy_mt", "m1", "本地首选", 93.0, None))
+        # best 仍按原择优规则：低分不挤掉现有 best，高分可以覆盖。
+        self.mem.save_best([("原文", "ja", "zh",
+            {"engine": "qwen3", "model_id": "m2", "text": "更低分", "score": 10.0})])
+        self.assertEqual(self._best(), ("hy_mt", "m1", "本地首选", 93.0, None))
+        self.mem.save_best([("原文", "ja", "zh",
+            {"engine": "qwen3", "model_id": "m2", "text": "本地更高", "score": 97.0})])
+        self.assertEqual(self._best(), ("qwen3", "m2", "本地更高", 97.0, None))
+        self.mem.save(
+            "原文", "ja", "zh",
+            {"qwen3": {"model_id": "m2", "text": "重算首选", "score": 99.0}}, None)
+        lid = self.mem.lookup([("原文", "ja", "zh")])[0]["line_id"]
+        self.assertEqual(best.recompute(self.mem, [lid]), 1)
+        self.assertEqual(self._best(), ("qwen3", "m2", "重算首选", 99.0, None))
+
+    def test_new_remote_best_revision_overrides_local_and_no_new_revision_keeps_it(self):
+        fake = FakeApi()
+        self.use_fake(fake)
+        self.mem.save_best([("原文", "ja", "zh",
+            {"engine": "hy_mt", "model_id": "m1", "text": "本地首选", "score": 99.0})])
+        lid = self.mem.lookup([("原文", "ja", "zh")])[0]["line_id"]
+        rows = {
+            "B1": {"line_id": lid, "engine": "hy_mt", "model_id": "m1",
+                   "text": "远端第一版", "score": 60.0,
+                   "created_at": 1.0, "updated_at": 2.0},
+            "B2": {"line_id": lid, "engine": "qwen3", "model_id": "m2",
+                   "text": "远端更新", "score": 20.0,
+                   "created_at": 3.0, "updated_at": 4.0},
+        }
+        pending = {"b2": False}
+
+        def stat_handler(table, model_id, local):
+            if table != "best":
+                return None
+            if local is None:
+                return "B1"
+            if local == "B1" and pending["b2"]:
+                return "B2"
+            return None
+
+        fake.stat_handler = stat_handler
+        fake.pull_handler = lambda table, model_id, rev, cursor: {
+            "rows": [rows[rev]] if table == "best" else [],
+            "cursor": None, "nextRev": None}
+
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.assertEqual(self._best(), ("hy_mt", "m1", "远端第一版", 60.0, "B1"))
+        # 同步可用时本地仍能改 best，且不会改掉已确认的远端游标。
+        self.mem.save_best([("原文", "ja", "zh",
+            {"engine": "hy_mt", "model_id": "m1", "text": "本地改", "score": 90.0})])
+        self.assertEqual(self._best(), ("hy_mt", "m1", "本地改", 90.0, None))
+        self.assertEqual(self.mem.local_rev("best"), "B1")
+        # 远端没有新 best 修订：本地修改保留。
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.assertEqual(self._best(), ("hy_mt", "m1", "本地改", 90.0, None))
+        # 拉到更新的远端 best 修订：即使分数更低也以它为准。
+        pending["b2"] = True
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.assertEqual(self._best(), ("qwen3", "m2", "远端更新", 20.0, "B2"))
+        # 同步失败不抹掉之后的本地修改。
+        self.mem.save_best([("原文", "ja", "zh",
+            {"engine": "hy_mt", "model_id": "m1", "text": "失败时本地改", "score": 30.0})])
+        fake.stat_handler = lambda table, model_id, local: (_ for _ in ()).throw(
+            remote.RemoteError("offline"))
+        self.assertFalse(sync_remote.startup(self.mem, []))
+        self.assertEqual(self._best(), ("hy_mt", "m1", "失败时本地改", 30.0, None))
+        self.assertFalse(self.mem.transport_ok)
+        self.assertTrue(self.mem.push_failed)
+
+
+class RemoteHttpTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body: str):
+            self.body = body.encode("utf-8")
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def setUp(self):
+        self.config = {"ZHSUB_SYNC_URL": "https://sync.invalid", "ZHSUB_SYNC_TOKEN": "x"}
+        p = mock.patch.object(remote.env, "get",
+                              side_effect=lambda key, default=None: self.config.get(key, default))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_5xx_is_retried_then_returns_payload(self):
+        err = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {}, io.BytesIO(b""))
+        responses = [
+            err,
+            err,
+            self.Response('{"status":200,"message":"ok","data":{"nextRev":"R1"}}'),
+        ]
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=responses) as call:
+            self.assertEqual(remote.stat("line"), "R1")
+        self.assertEqual(call.call_count, 3)
+        req = call.call_args.args[0]
+        self.assertEqual(req.full_url, "https://sync.invalid/sync/stat")
+
+    def test_4xx_is_not_retried(self):
+        err = urllib.error.HTTPError("https://sync.invalid", 400, "bad", {}, io.BytesIO(b""))
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err) as call:
+            with self.assertRaises(remote.RemoteError):
+                remote.pull("line", None, "R1")
+        self.assertEqual(call.call_count, 1)
+
+    def test_transport_retries_at_most_three_attempts(self):
+        with mock.patch.object(remote.urllib.request, "urlopen",
+                               side_effect=TimeoutError("no response")) as call:
+            with self.assertRaises(remote.RemoteError):
+                remote.push("line", None, [])
+        self.assertEqual(call.call_count, 3)
+
+    def test_truncated_response_is_retried_then_returns_payload(self):
+        class TruncatedResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                raise http.client.IncompleteRead(b'{"status":', 100)
+
+        responses = [
+            TruncatedResponse(),
+            TruncatedResponse(),
+            self.Response('{"status":200,"message":"ok","data":{"nextRev":"R1"}}'),
+        ]
+        with mock.patch.object(remote.urllib.request, "urlopen",
+                               side_effect=responses) as call:
+            self.assertEqual(remote.stat("line"), "R1")
+        self.assertEqual(call.call_count, 3)
+
+    def test_repeatedly_truncated_response_stops_after_three_attempts(self):
+        body = self.Response("")
+        body.read = mock.Mock(side_effect=http.client.IncompleteRead(b"{", 100))
+        with mock.patch.object(remote.urllib.request, "urlopen",
+                               return_value=body) as call:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.stat("line")
+        self.assertEqual(call.call_count, 3)
+        self.assertIn("IncompleteRead", str(caught.exception))
+
+    def test_invalid_response_shape_is_rejected(self):
+        with mock.patch.object(remote.urllib.request, "urlopen",
+                               return_value=self.Response(
+                                   '{"status":200,"message":"ok","data":{"nextRev":5}}')):
+            with self.assertRaises(remote.RemoteError):
+                remote.stat("best")
+
+    def test_push_accepts_only_valid_tr_rejection_receipts(self):
+        for reason in ("invalid_score",):
+            receipt = {"id": "a", "status": "rejected", "reason": reason, "rev": None}
+            with self.subTest(reason=reason), \
+                    mock.patch.object(remote, "_post", return_value={"rev": None, "results": [receipt]}):
+                self.assertEqual(remote.push("tr", "m1", [{"line_id": "a"}])["results"], [receipt])
+                with self.assertRaises(remote.RemoteError):
+                    remote.push("line", None, [{"id": "a"}])
+        receipt = {"id": "a", "status": "rejected", "reason": "invalid_score", "rev": None}
+        for changes in ({"reason": "missing_score"}, {"reason": "unknown"},
+                        {"rev": "R1"}, {"status": "unknown"}):
+            with self.subTest(changes=changes), mock.patch.object(remote, "_post", return_value={
+                    "rev": None, "results": [{**receipt, **changes}]}):
+                with self.assertRaises(remote.RemoteError):
+                    remote.push("tr", "m1", [{"line_id": "a"}])
+        missing_rev = {k: v for k, v in receipt.items() if k != "rev"}
+        with mock.patch.object(remote, "_post", return_value={"rev": None, "results": [missing_rev]}):
+            with self.assertRaises(remote.RemoteError):
+                remote.push("tr", "m1", [{"line_id": "a"}])
+
+    def test_unwrapped_or_failed_response_envelope_is_rejected(self):
+        for body in ('{"nextRev":"R1"}',
+                     '{"status":500,"message":"internal_error","data":null}'):
+            with self.subTest(body=body), \
+                    mock.patch.object(remote.urllib.request, "urlopen",
+                                      return_value=self.Response(body)) as call:
+                with self.assertRaises(remote.RemoteError):
+                    remote.stat("line")
+                self.assertEqual(call.call_count, 3)
+
+
+class SyncFlowTests(SyncLocalBase):
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeApi()
+        self.use_fake(self.fake)
+        # 传输层的 enabled() 被整个 fake 替换，启动时的布尔判断也用 fake。
+
+    def test_startup_order_is_fixed_and_model_ids_deduplicated(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1", "m2", "m1", ""]))
+        self.assertEqual([(t, m) for t, m, _r in self.fake.stats],
+                         [("model", None), ("line", None), ("best", None),
+                          ("tr", "m1"), ("tr", "m2")])
+        self.assertTrue(self.mem.transport_ok)
+
+    def test_startup_pages_whole_rev_and_skips_known_push_rev(self):
+        self.fake.stat_handler = lambda table, model, local: (
+            "R1" if table == "line" and local is None else
+            "R3" if table == "line" and local == "R2" else None)
+
+        def pull_handler(table, model_id, rev, cursor):
+            if table != "line":
+                return {"rows": [], "cursor": None, "nextRev": None}
+            if rev == "R1" and cursor is None:
+                return {"rows": [{"id": "a", "src_text": "A", "src_lang": "ja",
+                                  "tgt_lang": "zh", "created_at": 1.0}],
+                        "cursor": "c1", "nextRev": None}
+            if rev == "R1" and cursor == "c1":
+                return {"rows": [{"id": "b", "src_text": "B", "src_lang": "ja",
+                                  "tgt_lang": "zh", "created_at": 1.0}],
+                        "cursor": None, "nextRev": "R2"}
+            if rev == "R3":
+                return {"rows": [{"id": "c", "src_text": "C", "src_lang": "ja",
+                                  "tgt_lang": "zh", "created_at": 1.0}],
+                        "cursor": None, "nextRev": None}
+            raise AssertionError((rev, cursor))
+
+        self.fake.pull_handler = pull_handler
+        self.mem.record_push_rev("line", "R2")
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.assertEqual([tuple(r) for r in self.mem.db.execute(
+            "SELECT id FROM line ORDER BY id").fetchall()],
+            [("a",), ("b",), ("c",)])
+        self.assertEqual(self.mem.local_rev("line"), "R3")
+        line_revs = self.mem.db.execute(
+            "SELECT rev, origin FROM rev WHERE source='line' ORDER BY id").fetchall()
+        self.assertEqual([tuple(r) for r in line_revs],
+                         [("R2", "push"), ("R1", "pull"), ("R3", "pull")])
+        self.assertEqual([(r, c) for _t, _m, r, c in self.fake.pulls],
+                         [("R1", None), ("R1", "c1"), ("R3", None)])
+
+    def test_failed_page_discards_whole_rev_and_stops_push(self):
+        self.fake.stat_handler = lambda table, model, local: (
+            "R1" if table == "line" else None)
+        calls = []
+
+        def pull_handler(table, model_id, rev, cursor):
+            calls.append(cursor)
+            if cursor is None:
+                return {"rows": [{"id": "a", "src_text": "A", "src_lang": "ja",
+                                  "tgt_lang": "zh", "created_at": 1.0}],
+                        "cursor": "c1", "nextRev": None}
+            raise remote.RemoteError("page failed")
+
+        self.fake.pull_handler = pull_handler
+        self.assertFalse(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(calls, [None, "c1"])
+        self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM line").fetchone()[0], 0)
+        self.assertIsNone(self.mem.local_rev("line"))
+        self.assertTrue(self.mem.push_failed)
+        self.assertEqual(sync_remote.push_lines(self.mem), 0)
+        self.assertEqual(self.fake.pushes, [])
+
+    def test_push_lines_batches_and_writes_per_result_rev(self):
+        with self.mem.db:
+            self.mem.db.executemany(
+                "INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at)"
+                " VALUES (?,?,?,?,?)",
+                [(f"l{i:04d}", f"text {i}", "ja", "zh", 1.0) for i in range(1001)])
+        self.assertTrue(sync_remote.startup(self.mem, []))
+
+        def push_handler(table, model_id, rows):
+            rev = "P1" if len(self.fake.pushes) == 1 else "P2"
+            return {"rev": rev, "results": [
+                {"id": row["id"], "status": "written", "rev": rev} for row in rows]}
+
+        self.fake.push_handler = push_handler
+        self.assertEqual(sync_remote.push_lines(self.mem), 1001)
+        self.assertEqual([len(rows) for _t, _m, rows in self.fake.pushes], [1000, 1])
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM line WHERE rev IS NULL").fetchone()[0], 0)
+        self.assertEqual([tuple(r) for r in self.mem.db.execute(
+            "SELECT DISTINCT rev FROM rev WHERE source='line' AND origin='push'"
+        ).fetchall()], [("P1",), ("P2",)])
+        self.assertIsNone(self.mem.local_rev("line"))
+        self.assertEqual(sync_remote.push_lines(self.mem), 0)
+
+
+
+    def test_rejected_tr_stays_pending_while_valid_rows_and_batches_continue(self):
+        for lid, score in (("a", None), ("b", 0.0), ("c", 90.0)):
+            self.add_line(lid)
+            self.add_tr(lid, score=score)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.fake.CHUNK = 2
+        rejects = RejectRun(self.mem, {})
+
+        def push_handler(table, model_id, rows):
+            results = [{"id": row["line_id"], "status": "rejected",
+                        "reason": "invalid_score", "rev": None} if row["score"] is None else
+                       {"id": row["line_id"], "status": "written", "rev": "P" + row["line_id"]}
+                       for row in rows]
+            return {"rev": next((r["rev"] for r in results if r["rev"]), None), "results": results}
+
+        self.fake.push_handler = push_handler
+        with mock.patch.object(sync_remote, "log") as log:
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1", rejects), 2)
+        self.assertIn("invalid_score", str(log.call_args_list))
+        self.assertEqual([len(rows) for _, _, rows in self.fake.pushes], [2, 1])
+        self.assertEqual([r["line_id"] for r in self.mem.pending_trs("m1")], ["a"])
+        self.assertEqual(tuple(self.tr_row("b")), ("本地译文", 0.0, "Pb"))
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertEqual(self.mem.sync_conflicts, {})
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1", rejects), 0)
+        self.assertEqual(len(self.fake.pushes), 2)
+        self.assertIsNone(self.mem.local_rev("tr:m1"))
+        self.assertEqual({r[0] for r in self.mem.db.execute("SELECT rev FROM rev WHERE origin='push'")},
+                         {"Pb", "Pc"})
+        self.assertEqual(self.mem.set_scores([("a", "m1", 80.0)]), 1)
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1", rejects), 0)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1", rejects), 1)
+        self.assertEqual(self.mem.pending_trs("m1"), [])
+
+    def test_push_conflict_waits_for_next_pull_chain_to_find_current_row(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="本地低分", score=10.0)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.fake.push_handler = lambda table, model_id, rows: {
+            "rev": None,
+            "results": [{"id": lid, "status": "conflict", "rev": "S1"}]}
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(self.mem.sync_conflicts, {"tr:m1": {lid: "S1"}})
+        self.assertEqual(tuple(self.tr_row(lid)), ("本地低分", 10.0, None))
+
+        winner = {"line_id": lid, "model_id": "m1", "engine": "e", "text": "云端胜",
+                  "score": 90.0, "created_at": 1.0, "updated_at": 2.0}
+
+        def pull_handler(table, model_id, rev, cursor):
+            if rev == "S1":
+                return {"rows": [], "cursor": None, "nextRev": "S2"}
+            if rev == "S2":
+                return {"rows": [winner], "cursor": None, "nextRev": "S3"}
+            return {"rows": [], "cursor": None, "nextRev": None}
+
+        self.fake.pull_handler = pull_handler
+        self.assertEqual(sync_remote.repair_conflicts(self.mem), 1)
+        self.assertEqual(tuple(self.tr_row(lid)), ("云端胜", 90.0, "S2"))
+        self.assertEqual(self.mem.sync_conflicts, {})
+        self.assertIsNone(self.mem.local_rev("tr:m1"))
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT 1 FROM rev WHERE source='tr:m1'").fetchone())
+
+    def test_finish_only_queries_best_after_a_real_tr_write(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="译文", score=90.0)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        since = time.time() - 1
+        self.fake.stats.clear()
+        self.assertEqual(sync_remote.finish(self.mem, since), 0)
+        self.assertEqual(self.fake.stats, [])
+
+        self.fake.push_handler = lambda table, model_id, rows: {
+            "rev": "T1",
+            "results": [{"id": row["line_id"], "status": "written", "rev": "T1"}
+                        for row in rows]}
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 1)
+        self.fake.stats.clear()
+        self.fake.stat_handler = lambda table, model, local: (
+            "B1" if table == "best" and local is None else None)
+
+        def pull_handler(table, model_id, rev, cursor):
+            if table == "best" and rev == "B1":
+                return {"rows": [{"line_id": lid, "engine": "e", "model_id": "m1",
+                                  "text": "译文", "score": 90.0, "created_at": 1.0,
+                                  "updated_at": 2.0}], "cursor": None,
+                        "nextRev": None}
+            raise AssertionError((table, rev))
+
+        self.fake.pull_handler = pull_handler
+        self.assertEqual(sync_remote.finish(self.mem, since), 1)
+        self.assertEqual([(t, m) for t, m, _r in self.fake.stats], [("best", None)])
+        self.assertEqual(self.mem.db.execute(
+            "SELECT rev FROM best WHERE line_id=?", (lid,)).fetchone()[0], "B1")
+
+        # 子进程场景：进程内 tr_written 不共享，但本轮 push 账本还有记录。
+        reopened = tmmem.Memory(self.db_path)
+        self.addCleanup(reopened.close)
+        self.assertTrue(reopened.has_pushed_tr_since(since))
+
+    def test_finish_skips_best_when_no_tr_was_written(self):
+        lid = self.add_line()
+        self.add_tr(lid, text="译文", score=90.0)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        since = time.time() - 1
+        self.fake.stats.clear()
+        self.fake.push_handler = lambda table, model_id, rows: {
+            "rev": "OLD", "results": [
+                {"id": lid, "status": "unchanged", "rev": "OLD"}]}
+        sync_remote.push_trs(self.mem, "m1")
+        self.assertEqual(sync_remote.finish(self.mem, since), 0)
+        self.assertEqual(self.fake.stats, [])
+
+
+class CacheHitLocalOnlyTests(SyncLocalBase):
+    def _assert_cache_hit_stays_local(self, engine: str) -> None:
+        from types import SimpleNamespace
+
+        from videosub.modelhub import catalog
+        from videosub.pipelines import translate as pipeline
+
+        model_id = catalog.model_id(engine)
+        self.mem.save("こんにちは", "jpn_Jpan", "zho_Hans",
+                      {engine: {"text": "你好", "score": 80.0, "model_id": model_id}}, None)
+        self.assertEqual(len(self.mem.pending_trs(model_id)), 1)
+        self.mem.transport_ok = True
+        fake = FakeApi()
+        self.use_fake(fake)
+        with mock.patch.object(pipeline.tmmem, "open_memory", return_value=self.mem), \
+             mock.patch.object(pipeline.adapters, "get",
+                               return_value=SimpleNamespace(load=lambda cfg: None)):
+            output, _stats = pipeline.translate(
+                ["こんにちは"], {"cfg": {"translate": {"engines": [engine]}}},
+                "jpn_Jpan", "zho_Hans", "ja", "zh")
+        self.assertEqual(output, ["你好"])
+        self.assertEqual(fake.stats, [])
+        self.assertEqual(fake.pushes, [])
+        self.assertEqual(len(self.mem.pending_trs(model_id)), 1)
+        self.assertIsNone(self.mem.db.execute(
+            "SELECT rev FROM tr WHERE line_id=(SELECT id FROM line) AND model_id=?",
+            (model_id,)).fetchone()[0])
+
+    def test_llm_cache_hit_stays_local_until_parent_pushes(self):
+        self._assert_cache_hit_stays_local("hy_mt")
+
+    def test_nllb_cache_hit_stays_local_until_parent_pushes(self):
+        self._assert_cache_hit_stays_local("nllb")
+
+    def test_stale_engine_label_does_not_steal_another_models_translation(self):
+        """旧记录里的展示引擎名不作身份：它属于 model_id，不能挡住真模型重翻。"""
+        self._assert_stale_label_translation(scoring_available=True)
+
+    def test_scoring_failure_outputs_translation_without_saving_it(self):
+        self._assert_stale_label_translation(scoring_available=False)
+
+    def _assert_stale_label_translation(self, *, scoring_available):
+        from types import SimpleNamespace
+
+        from videosub.modelhub import catalog
+        from videosub.pipelines import translate as pipeline
+
+        old_model = catalog.model_id("gemma3_4b")
+        new_model = catalog.model_id("translategemma")
+        self.mem.save("こんにちは", "jpn_Jpan", "zho_Hans",
+                      {"translategemma": {"text": "旧模型的译文", "score": 50.0,
+                                           "model_id": old_model}}, None)
+        lookup = self.mem.lookup([("こんにちは", "jpn_Jpan", "zho_Hans")])[0] or {}
+        self.assertEqual(set(lookup["models"]), {old_model})
+
+        # 假的模型加载层：覆盖评分成功与失败两条路径。
+        class FakeAdapter:
+            def __init__(self, name):
+                self.name = name
+
+            def load(self, cfg, **kw):
+                if self.name == "cometkiwi":
+                    return object() if scoring_available else None
+                return SimpleNamespace(usable=True, path=kw.get("path"),
+                                       last_sec_per_line=[0.1])
+
+            def call(self, obj, texts, src_code, tgt_code, **kw):
+                return ["真模型：" + t for t in texts]
+
+            def score(self, pairs, cfg, batch):
+                return [0.8] * len(pairs)
+
+        model_file = self.db_path.parent / "translategemma.gguf"
+        model_file.write_bytes(b"fake")
+        cfg = {"translate": {"engines": ["translategemma"],
+                             "models": {"translategemma": str(model_file)}}}
+        with mock.patch.object(pipeline.tmmem, "open_memory", return_value=self.mem), \
+             mock.patch.object(pipeline.adapters, "get",
+                               side_effect=lambda name: FakeAdapter(name)):
+            output, _stats = pipeline.translate(
+                ["こんにちは"], {"cfg": cfg},
+                "jpn_Jpan", "zho_Hans", "ja", "zh")
+        self.assertEqual(output, ["真模型：こんにちは"])
+        rows = dict(self.mem.db.execute(
+            "SELECT model_id, text FROM tr WHERE line_id=?",
+            (self.mem.lookup([("こんにちは", "jpn_Jpan", "zho_Hans")])[0]["line_id"],)).fetchall())
+        self.assertEqual(rows[old_model], "旧模型的译文")
+        if scoring_available:
+            self.assertEqual(rows[new_model], "真模型：こんにちは")
+        else:
+            self.assertNotIn(new_model, rows)
+            self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM best").fetchone()[0], 0)
+            self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM tr_sec").fetchone()[0], 0)
+
+
+class NoMemoryMainTests(unittest.TestCase):
+    def _run_until_hf(self, *, no_memory: bool):
+        from types import SimpleNamespace
+
+        from videosub.pipelines import main
+        from videosub.services import memory as memory_service
+        from videosub.services import models_db
+
+        class StopAtHf(Exception):
+            pass
+
+        opts = SimpleNamespace(
+            memory_report=False, fix_scores=False, clean_work=False, print_models=False,
+            files=["unused.mp4"], both=False, video_only=False, srt_only=False,
+            engines="", fast=False, polish=None, no_memory=no_memory,
+            recursive=False,
+        )
+        with mock.patch.object(main.db_file, "prepare"), \
+             mock.patch.object(main.modelhub, "require_roles"), \
+             mock.patch.object(main.pipelines, "plan_for",
+                               return_value=(None, ["hy_mt"], None)), \
+             mock.patch.object(main.modelhub, "apply"), \
+             mock.patch.object(main, "translate_model", return_value="/models/fake.gguf"), \
+             mock.patch.object(models_db, "sync"), \
+             mock.patch.object(main, "find_tool", return_value="ffmpeg"), \
+             mock.patch.object(main, "find_ffprobe", return_value="ffprobe"), \
+             mock.patch.object(main, "_optional_model", return_value=None), \
+             mock.patch.object(main, "prepare_hf_env", side_effect=StopAtHf), \
+             mock.patch.object(memory_service, "open_memory", return_value=None) as open_memory, \
+             mock.patch.object(sync_remote, "startup") as startup, \
+             mock.patch.object(sync_remote, "attach") as attach, \
+             mock.patch("sys.stdout", new=io.StringIO()):
+            with self.assertRaises(StopAtHf):
+                main.run(opts)
+        return open_memory, startup, attach
+
+    def test_no_memory_skips_opening_memory_and_remote_startup(self):
+        open_memory, startup, attach = self._run_until_hf(no_memory=True)
+        open_memory.assert_not_called()
+        startup.assert_not_called()
+        attach.assert_not_called()
+
+    def test_default_still_opens_memory(self):
+        open_memory, startup, attach = self._run_until_hf(no_memory=False)
+        open_memory.assert_called_once()
+        startup.assert_not_called()
+        attach.assert_not_called()
+
+    def _opts(self, **changes):
+        from types import SimpleNamespace
+
+        opts = SimpleNamespace(
+            memory_report=False, fix_scores=False, clean_work=False, print_models=False,
+            files=["unused.mp4"], both=False, video_only=False, srt_only=False,
+            engines="", fast=False, polish=None, polish_pct=10.0, no_memory=True,
+            recursive=False)
+        for key, value in changes.items():
+            setattr(opts, key, value)
+        return opts
+
+    def test_explicit_disabled_models_report_reason_before_path_resolution(self):
+        from videosub.pipelines import main
+        from videosub.services import models_db
+
+        name = "hy_mt"
+        for option in ("engines", "polish"):
+            for spelling in (name, "HY_MT", main.catalog.slug(name)):
+                for note in ("测试停用原因", ""):
+                    with self.subTest(option=option, spelling=spelling, note=note):
+                        meta = {**main.catalog.meta(name), "status": "disabled", "note": note}
+                        opts = self._opts(**{option: spelling})
+                        out = io.StringIO()
+                        with (mock.patch.dict(main.catalog.MODELS, {name: meta}),
+                              mock.patch.object(main.db_file, "prepare"),
+                              mock.patch.object(main.modelhub, "require_roles"),
+                              mock.patch.object(models_db, "sync"),
+                              mock.patch.object(main.pipelines, "plan_for",
+                                                return_value=(None, ["translategemma"], None)),
+                              mock.patch.object(main.modelhub, "apply") as apply,
+                              mock.patch.object(main, "find_tool") as find_tool,
+                              mock.patch("sys.stdout", new=out)):
+                            self.assertEqual(main.run(opts), 1)
+                        text = out.getvalue()
+                        self.assertIn(f"--{option} 指定的模型已停用", text)
+                        self.assertIn(name, text)
+                        self.assertIn(note or "未提供停用原因", text)
+                        self.assertNotIn("文件不存在", text)
+                        self.assertNotIn("不认识的引擎", text)
+                        apply.assert_not_called()
+                        find_tool.assert_not_called()
+
+    def test_unknown_explicit_models_remain_distinct_from_disabled_models(self):
+        from videosub.pipelines import main
+        from videosub.services import models_db
+
+        for option in ("engines", "polish"):
+            with self.subTest(option=option):
+                out = io.StringIO()
+                with (mock.patch.object(main.db_file, "prepare"),
+                      mock.patch.object(main.modelhub, "require_roles"),
+                      mock.patch.object(models_db, "sync"),
+                      mock.patch.object(main.pipelines, "plan_for",
+                                        return_value=(None, ["hy_mt"], None)),
+                      mock.patch.object(main.modelhub, "apply") as apply,
+                      mock.patch("sys.stdout", new=out)):
+                    self.assertEqual(main.run(self._opts(**{option: "unknown-model"})), 1)
+                self.assertIn("不认识的引擎: unknown-model", out.getvalue())
+                self.assertNotIn("已停用", out.getvalue())
+                apply.assert_not_called()
+
+    def test_explicit_engine_without_file_fails_before_loading(self):
+        from videosub.pipelines import main
+        from videosub.services import models_db
+
+        opts = self._opts(engines="translategemma")
+        out = io.StringIO()
+        with mock.patch.object(main.db_file, "prepare"), \
+             mock.patch.object(main.modelhub, "require_roles"), \
+             mock.patch.object(main.pipelines, "plan_for",
+                               return_value=(None, ["translategemma"], None)), \
+             mock.patch.object(main.modelhub, "apply"), \
+             mock.patch.object(main, "translate_model", return_value=None), \
+             mock.patch.object(models_db, "sync"), \
+             mock.patch.object(main, "find_tool") as find_tool, \
+             mock.patch("sys.stdout", new=out):
+            rc = main.run(opts)
+        self.assertEqual(rc, 1)
+        self.assertIn("--engines", out.getvalue())
+        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", out.getvalue())
+        find_tool.assert_not_called()
+
+    def test_explicit_polish_without_file_fails_and_is_passed_to_apply(self):
+        from videosub.pipelines import main
+        from videosub.services import models_db
+
+        opts = self._opts(polish="translategemma")
+        out = io.StringIO()
+
+        def which_model(cfg, name):
+            return "/models/hy_mt.gguf" if name == "hy_mt" else None
+
+        with mock.patch.object(main.db_file, "prepare"), \
+             mock.patch.object(main.modelhub, "require_roles"), \
+             mock.patch.object(main.pipelines, "plan_for",
+                               return_value=(None, ["hy_mt"], None)), \
+             mock.patch.object(main.modelhub, "apply") as apply, \
+             mock.patch.object(main, "translate_model", side_effect=which_model), \
+             mock.patch.object(models_db, "sync"), \
+             mock.patch.object(main, "find_tool") as find_tool, \
+             mock.patch("sys.stdout", new=out):
+            rc = main.run(opts)
+        self.assertEqual(rc, 1)
+        self.assertIn("--polish", out.getvalue())
+        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", out.getvalue())
+        self.assertEqual(apply.call_args.kwargs.get("extra_engines"), ["translategemma"])
+        find_tool.assert_not_called()
+
+    def test_default_plan_drops_missing_models_without_failing(self):
+        from videosub.pipelines import main
+        from videosub.services import models_db
+
+        class StopAtHf(Exception):
+            pass
+
+        opts = self._opts()
+        out = io.StringIO()
+
+        def which_model(cfg, name):
+            return "/models/hy_mt.gguf" if name == "hy_mt" else None
+
+        with mock.patch.object(main.db_file, "prepare"), \
+             mock.patch.object(main.modelhub, "require_roles"), \
+             mock.patch.object(main.pipelines, "plan_for",
+                               return_value=(None, ["hy_mt", "translategemma"], None)), \
+             mock.patch.object(main.modelhub, "apply") as apply, \
+             mock.patch.object(main, "translate_model", side_effect=which_model), \
+             mock.patch.object(models_db, "sync") as sync, \
+             mock.patch.object(main, "find_tool", return_value="ffmpeg"), \
+             mock.patch.object(main, "find_ffprobe", return_value="ffprobe"), \
+             mock.patch.object(main, "_optional_model", return_value=None), \
+             mock.patch.object(main, "prepare_hf_env", side_effect=StopAtHf) as hf, \
+             mock.patch("sys.stdout", new=out):
+            with self.assertRaises(StopAtHf):
+                main.run(opts)
+        cfg = hf.call_args.args[0]
+        self.assertEqual(cfg["translate"]["engines"], ["hy_mt"])
+        self.assertIn("文件不存在，跳过", out.getvalue())
+        self.assertNotIn("--engines", out.getvalue())
+        apply.assert_called_once()
+        sync.assert_called_once()
+
+
+class SyncCliModelSelectionTests(unittest.TestCase):
+    @staticmethod
+    def _parser():
+        from cli._args import parser_for
+
+        path = Path(__file__).resolve().parents[2] / "cli" / "sync.py"
+        return parser_for(str(path))
+
+    def test_model_and_all_models_cannot_be_combined(self):
+        for argv in (["--model", "hy_mt", "--all-models"],
+                     ["--all-models", "--model", "hy_mt"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as caught:
+                    self._parser().parse_args(argv)
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--model", err.getvalue())
+            self.assertIn("--all-models", err.getvalue())
+
+    def test_single_model_repeated_models_all_models_and_default_still_parse(self):
+        selected = self._parser().parse_args(["--model", "hy_mt", "--model", "qwen3"])
+        self.assertEqual(selected.models, ["hy_mt", "qwen3"])
+        self.assertFalse(selected.all_models)
+        whole = self._parser().parse_args(["--all-models"])
+        self.assertTrue(whole.all_models)
+        self.assertEqual(whole.models, [])
+        default = self._parser().parse_args([])
+        self.assertFalse(default.all_models)
+        self.assertEqual(default.models, [])
+
+    def test_conflicting_flags_exit_before_network_or_database_access(self):
+        from cli import sync as cli_sync
+        from videosub.services import memory, remote
+
+        argv = ["sync.py", "--model", "hy_mt", "--all-models"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(remote, "enabled") as enabled, \
+             mock.patch.object(memory, "open_memory") as open_memory, \
+             redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            cli_sync.main()
+        self.assertEqual(caught.exception.code, 2)
+        enabled.assert_not_called()
+        open_memory.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

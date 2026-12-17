@@ -1,10 +1,10 @@
 # 排错与已知限制
 
-> [← 返回 README](../README.md) · [引擎、速度与评分](engines.md) · [流水线详解](pipeline.md)
+> [← 返回 README](../../README.md) · [引擎、速度与评分](engines.md) · [流水线详解](pipeline.md)
 
 ## ⚠️ 显存耗尽（ErrorOutOfDeviceMemory / 0xe06d7363）
 
-整批拖 15 个文件只成功前 2 个、后面每个都在 ASR 阶段秒失败，日志里是：
+批量处理时，若前几个视频成功、后续视频在 ASR 阶段立即失败，检查日志是否包含：
 
 ```
 [Gemma3/翻译] 本批翻译失败([WinError -529697949] Windows Error 0xe06d7363)
@@ -15,25 +15,20 @@
 隔着 ctypes 冒到 Python 这边。一个进程里先攒下两路 4B 会话，再开清洗/识别会话，
 核显的 ~12 GB 设备内存就满了；**满了之后那个进程里的 Vulkan 会话会永久失效**，
 于是后面每个文件都死在
-`crispasr_session_open_with_params`。现在的处理：
+`crispasr_session_open_with_params`。资源隔离与降级行为如下：
 
-1. 队列里每个视频单独起进程（`--no-isolate` 可关掉，慢一点但状态最干净）
+1. 队列里每个视频都单独起进程（固定行为，不能关闭）
 2. 文本模型 `n_ctx` 默认 4096（`services/llm.py: DEFAULT_N_CTX`），4B 起步、不叠会话；
-   想让某一路少上 GPU，改 `modelhub/params.py: engine_layers()` 的返回（没有配置入口了）
+   GPU 层数由 `modelhub/params.py: engine_layers()` 的返回值决定
 3. 模型加载失败 / 生成报错 → 自动关掉换 CPU 重开一次，不会整路空转
-4. 一条横幅里的 `✔` 在 GBK 控制台下也不会再弄崩进程
+4. 横幅输出兼容 GBK 控制台
 
-## ⚠️ Vulkan 上的一个坑（已绕过）
+## ⚠️ Vulkan coopmat 兼容性（AMD RDNA3）
 
 部分 AMD RDNA3 核显在 Vulkan 下走 **coopmat** 路径会让进程直接
-`0xC0000409` 崩溃（加载模型后无声退出，Python 都来不及抛异常）。逐项二分的结果：
-
-| 组合 | 结果 |
-|---|---|
-| 默认（coopmat 开） | ❌ crash |
-| `flash_attn=False` / `n_gpu_layers=1` | ❌ crash |
-| `GGML_VK_DISABLE_COOPMAT2=1` / `DISABLE_F16=1` | ❌ crash |
-| **`GGML_VK_DISABLE_COOPMAT=1`** | ✅ 正常 |
+`0xC0000409` 崩溃（加载模型后无声退出，Python 都来不及抛异常）。
+应设 **`GGML_VK_DISABLE_COOPMAT=1`** 禁用该路径；`flash_attn=False` / `n_gpu_layers=1`
+以及 `GGML_VK_DISABLE_COOPMAT2=1` / `DISABLE_F16=1` 不能规避此问题。
 
 `asr_crisp.gpu_backend()` 和 `llm_local.LocalLLM` 都会自动 `setdefault` 这个变量
 （只在走 Vulkan 时设，macOS 的 Metal 不读它）。
@@ -57,15 +52,15 @@ macOS 上没有 Vulkan：crispasr 走 **Metal**（日志里是
 - **CometKiwi**：`comet==2.2.7` 的 `predict()` 在 MPS 可用时会给 DataLoader 传
   `multiprocessing_context="fork"`，而 `num_workers` 默认是 `2*gpus`（CPU 打分时就是 0），
   于是抛 `ValueError: multiprocessing_context can only be used with multi-process loading`。
-  适配层显式传 `num_workers=1` 绕开（分数与原来一致）；`gpus=None` 那条路在 2.2.7 里
-  必然 `TypeError: '>' not supported between instances of 'NoneType' and 'int'`，已不再尝试。
+  适配层显式传 `num_workers=1`，满足多进程加载要求。2.2.7 不支持 `gpus=None`，会抛
+  `TypeError: '>' not supported between instances of 'NoneType' and 'int'`。
 - **数据目录**：默认 `~/Library/Application Support/VideoZhSub`（macOS 惯例），
   想换就设 `ZHSUB_HOME`；`models` / `cache` / `work` 都是它下面的固定子目录。
 
 ## 路径与分段日志
 
 - **Windows 路径分隔符**：`env.expand('%ZHSUB_HOME%/models')` 只展开变量，结果可能是
-  `C:\…\VideoZhSub/models`。此次 Windows 验收确认这是既有行为，不影响路径解析；
+  `C:\…\VideoZhSub/models`，混合分隔符不影响路径解析；
   需要规范化路径时用 `env.normalize()`。
 - **段数口径**：`识别完成: N 段（对齐前）` 是 ASR 原始分段（每块可能多段），
   `[校对] 重建 M 段 (原 N 段)` 是按标点/停顿重建后的字幕段，M ≠ N 属正常。
@@ -77,7 +72,8 @@ macOS 上没有 Vulkan：crispasr 走 **Metal**（日志里是
 - 清洗只跑模型表里 role 含 `clean` 的那几路（按模型文件去重，同一份 gguf 不会洗两遍）。
   四路都翻一遍大约「行数 × 4 秒」，但记忆库命中后基本不花时间。
 - 新增模型不用重跑旧片：库里已有的行直接复用，新模型自动补齐自己那一列并参与一次评分。
-- 缺模型文件时只打一行 `跳过（还没有模型文件：xxx）`，不影响其他引擎。
+- 自动模式只选本机有文件的模型；显式 `--engines` / `--polish` 缺文件时启动即报错。
+  已选中的模型若在运行时加载不到文件，只打一行 `跳过（还没有模型文件：xxx）`，不影响其他引擎。
 - 两版清洗结果不同时，原文 srt 用主模型那一版，译文则各按各自那一版翻译，再由 CometKiwi 裁决。
 - 四路性格参考（实测）：GalTransl v4 口语/黄暴场景最像人话（均分最高），
   Hy-MT3 1.8B 性价比很好，TranslateGemma 4B 偏“正剧”风格，Qwen3 1.7B 快但偶发漏翻。

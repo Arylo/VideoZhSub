@@ -5,7 +5,7 @@
     adapters/hy-mt3-1-8b.py     行为：resolve / fetch / load / call
     adapters/hy-mt3-1-8b.json   静态信息：name / id / label / roles / repo / files / pattern / status
 
-JSON 里的 `name` 是代码里用的键（`hy_mt`），`id` 是**入库用的身份**（见 `model_id()`），
+JSON 里的 `name` 是代码里用的键（`hy_mt`），`id` 是 **26 位 ULID** 的入库身份（见 `model_id()`），
 文件名是 `label` 转 slug，由 `_load()` 校验（slug(label) 必须等于文件名，否则说明两半配错了）。
 
 本机实际路径由 `resolve.py` 算（并写进 `cache/zhsub.db` 的 `model` 表快照）。
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ADAPTERS_DIR = Path(__file__).with_name("adapters")
 DEFAULT_KIND = "file"
-_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_ID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
 DEFAULT_RUNNER = "gguf"
 RUNNER_DEFAULT = DEFAULT_RUNNER
 VALID_ROLES = ("translate", "clean", "asr", "align", "vad", "score")
@@ -50,7 +50,9 @@ def _load() -> dict[str, dict]:
                 raise SystemExit(f"[错误] {path} 缺 {field}")
         mid = meta["id"]
         if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
-            raise SystemExit(f"[错误] {path.name}: id 只能是小写字母数字和 . _ -（现在是 {mid!r}）")
+            raise SystemExit(
+                f"[错误] {path.name}: id 必须是 26 位大写 ULID（现在是 {mid!r}）"
+            )
         if any(m["id"] == mid for m in models.values()):
             raise SystemExit(f"[错误] {path.name}: id={mid} 和别的模型重复（id 是入库身份，必须唯一）")
         if isinstance(meta["roles"], str):
@@ -76,6 +78,7 @@ ALIASES: dict[str, str] = {}
 for _name, _meta in MODELS.items():
     ALIASES[_name] = _name
     ALIASES[slugify(_meta["label"])] = _name
+    ALIASES[_meta["id"].lower()] = _name
     for _alias in _meta.get("aliases", ()):
         ALIASES[str(_alias).lower()] = _name
 
@@ -122,12 +125,6 @@ def runner(name: str) -> str:
     return str((meta(name) or {}).get("runner") or RUNNER_DEFAULT)
 
 
-def fallback(name: str) -> str | None:
-    """模型文件缺失时拿哪个顶替（`adapters/*.json` 的 `fallback` 字段）。"""
-    alt = (meta(name) or {}).get("fallback")
-    return canonical(alt) if alt else None
-
-
 def is_llm(name: str) -> bool:
     """是否跑在 llama.cpp 上的文本模型（不是 NLLB 那种专用推理）。"""
     key = canonical(name)
@@ -172,28 +169,6 @@ def role_of(name: str) -> str:
 def by_role(role: str, only_enabled: bool = True) -> list[str]:
     return [k for k, v in MODELS.items()
             if role in v.get("roles", []) and (not only_enabled or v.get("status", "ok") == "ok")]
-
-
-def set_status(name: str, status: str, note: str | None = None) -> Path:
-    """改写某个适配器 json 的 status / note（`check_engines --disable-bad` 用）。
-
-    为什么写这里而不写 config：适配器 json 是「这个模型能不能用」的唯一真相，
-    模型表只是扫描快照（下次 sync 会跟着 json 一起变）。
-    """
-    key = canonical(name)
-    if key is None:
-        raise SystemExit(f"[错误] adapters/*.json 里没有这个模型: {name}")
-    path = ADAPTERS_DIR / f"{slugify(MODELS[key]['label'])}.json"
-    data = json.loads(io.open(path, encoding="utf-8").read())
-    data["status"] = status
-    if note:
-        data["note"] = note
-    with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    MODELS[key]["status"] = status      # 同步内存，同一次运行里立刻生效
-    if note:
-        MODELS[key]["note"] = note
-    return path
 
 
 def translate_engines() -> list[str]:

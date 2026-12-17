@@ -35,7 +35,7 @@ class Adapter(NLLBAdapter):
         hf_logging.set_verbosity_error()
 
         opts = engine_cfg(cfg, self.name, ("num_beams", "batch_size", "max_length", "quantize"))
-        torch.set_num_threads(int(opts.get("threads") or 0) or (os.cpu_count() or 4))
+        torch.set_num_threads(os.cpu_count() or 4)
 
         tokenizer, model, quant = self._load(nllb_dir, opts, torch, AutoTokenizer,
                                              AutoModelForSeq2SeqLM)

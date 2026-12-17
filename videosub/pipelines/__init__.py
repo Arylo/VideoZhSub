@@ -5,27 +5,27 @@
     fast.py       快速模式（--fast）：Hy-MT3 + GalTransl + 随机 1，再复译最低 P10 行
     两条共用 steps.py（prepare → load_segments → clean → translate → write_outputs）
 
-`translate_texts()` 的实现在同目录的 `translate.py`（脚手架），
+`translate_texts()` 的实现在同目录的 `translate.py`，
 两条「打分入库策略」在 resident.py / batch.py。
     asr.py        VAD → ASR → ForcedAligner                transcribe()
     translate.py  多引擎翻译 + 记忆库 + 打分 + 择优         translate_texts()
     scoring.py    复译目标（polish_targets）/ 补分（fix_scores）
+    best.py       清理无效评分、按有效候选重算本地 best
 """
 
 from __future__ import annotations
 
 from . import asr, fast, standard
 from .asr import run as transcribe
-from .base import Pipeline
 from .batch import BatchPipeline
 from .resident import ResidentPipeline
 from .translate import translate as _translate
 
-__all__ = ["Pipeline", "ResidentPipeline", "BatchPipeline", "choose",
+__all__ = ["ResidentPipeline", "BatchPipeline", "choose",
            "plan_for", "process", "translate_texts", "transcribe", "asr"]
 
 
-def choose(can_resident: bool) -> Pipeline:
+def choose(can_resident: bool):
     """能常驻 CometKiwi → 逐批管线；否则退化成最后统一评分。"""
     return ResidentPipeline() if can_resident else BatchPipeline()
 

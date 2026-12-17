@@ -4,15 +4,15 @@
     catalog.MODELS / catalog.canonical(name) / catalog.meta(name)
     resolve.resolve(name, override=None) -> Path | None      单个解析
     resolve.resolve_all() -> dict[str, Path | None]          全量解析
-    apply(cfg) -> cfg                                        把解析结果写回配置（老形状）
+    apply(cfg) -> cfg                                        把解析结果写入运行时上下文
     table() -> list[dict]                                    给日志/命令行用的表格
-    fetch.fetch(names)                                       下载
+    fetch.fetch(names, dry_run=False, force=False)            下载（默认跳过已有；force 覆盖）
 
 命令行：
     python -m videosub.modelhub list [--json] [--missing]
     python -m videosub.modelhub resolve <engine>
     python -m videosub.modelhub verify
-    python -m videosub.modelhub fetch [engine ...] [--all] [--dry-run]
+    python -m videosub.modelhub fetch [engine ...] [--all] [--dry-run] [--force]
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ def need(name: str, label: str) -> str:
     return str(found)
 
 
-def apply(cfg: dict, log=None) -> dict:
-    """把解析结果写回 cfg（只在内存里），保持老的键形状，消费方代码不用改：
+def apply(cfg: dict, log=None, extra_engines=None) -> dict:
+    """把解析结果写入运行时 cfg：
 
         cfg["asr_model"] / cfg["asr_aligner"] / cfg["nllb_model"] / cfg["hf_home"]
         cfg["asr"]["vad_model"]
@@ -67,7 +67,8 @@ def apply(cfg: dict, log=None) -> dict:
         cfg["translate"]["models"][<engine>]
         cfg["translate"]["cometkiwi"]["ckpt"]
 
-    配置里如果还写着这些键（老配置 / 想指定某个文件），它会作为 override 优先。
+    cfg 中已有的路径值作为 override 优先参与解析。
+    `extra_engines` 只额外解析路径（例如 --polish 的引擎），不把它加入主翻译引擎。
     """
     tcfg = cfg.setdefault("translate", {})
     lcfg = cfg.setdefault("llm", {})
@@ -92,26 +93,32 @@ def apply(cfg: dict, log=None) -> dict:
     # 翻译引擎
     old_models = tcfg.get("models") or {}
     picked = {}
-    for engine in (tcfg.get("engines") or []):
+    engines = list(tcfg.get("engines") or [])
+    for extra in (extra_engines or ()):
+        if extra and extra not in engines:
+            engines.append(extra)
+    for engine in engines:
         path = resolve.resolve(engine, old_models.get(engine))
         if path:
             picked[engine] = str(path)
     tcfg["models"] = picked
 
-    # 清洗：参与融合的引擎由模型表决定（role 含 clean ∩ 当前翻译引擎）；
-    # TranslateGemma 那一位用 gemma3_4b 的文件（同一个家族，prompt 兼容）。
-    # 按**文件路径去重**：gemma3_4b 自己也参与清洗时，两个 key 指向同一个 gguf，只洗一遍。
+    # 清洗：参与融合的引擎由模型表决定（role 含 clean ∩ 当前翻译引擎）。
+    # 每个引擎只用自己的文件；不同模型解析到同一路径时只留排在前的一路。
     from ..modelhub.params import clean_engines
 
     old_clean = lcfg.get("clean_models") or {}
     clean = {}
     for engine in clean_engines(cfg):
         key = str(engine).lower()
-        if key in ("translategemma", "gemma", "gemma3"):
-            path = resolve.resolve("gemma3_4b", old_clean.get(key) or lcfg.get("model"))
-            clean[key] = str(path) if path else None
-        else:
-            clean[key] = tcfg["models"].get(key) or str(resolve.resolve(key) or "") or None
+        path = tcfg["models"].get(key)
+        if key in old_clean:
+            found = resolve.resolve(key, old_clean[key])
+            path = str(found) if found else None
+        elif not path:
+            found = resolve.resolve(key)
+            path = str(found) if found else None
+        clean[key] = path
     seen: dict[str, str] = {}
     for key, path in clean.items():          # 同一个文件只留先出现的那一路
         if not path or path in seen.values():

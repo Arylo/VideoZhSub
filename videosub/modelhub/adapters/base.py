@@ -2,7 +2,7 @@
 
 四个方法（子类按需覆写，默认抛 NotImplementedError，谁缺了立刻能看出来）：
     resolve()                    本机路径（委托 modelhub.resolve）
-    fetch(log, dry_run)          下载
+    fetch(log, dry_run, force)   下载（force 时覆盖已有模型）
     load(cfg, **kw)              加载（llama.cpp 会话 / 模型目录 / 评分模型 …）
     call(obj, ...)               用它干活（翻译、打分 …）
 """
@@ -50,7 +50,7 @@ class Adapter:
         """本机真实路径（None = 缺失）。"""
         return resolve.resolve(self.name)
 
-    def fetch(self, log=print, dry_run: bool = False) -> bool:
+    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
         raise NotImplementedError(f"{self.name}: 这个模型不支持自动下载（fetch）")
 
     def load(self, cfg: dict, **kw) -> Any:

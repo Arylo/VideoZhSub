@@ -10,6 +10,21 @@ import re
 _ZHCONV = None
 
 
+def valid_translation(value: object) -> bool:
+    """至少含一个 Unicode 文字或数字，不限英文。
+
+    文字包括汉字、日文假名及各语种字母；纯数字也有效。
+    只有空白、标点、符号或表情而不含文字或数字的字符串无效。
+    """
+    return isinstance(value, str) and any(char.isalnum() for char in value)
+
+
+def valid_language(value: object) -> bool:
+    """短语种码（2–3 个小写字母）或 FLORES 码（xxx_Xxxx）；整串匹配。"""
+    return isinstance(value, str) and re.fullmatch(
+        r"(?:[a-z]{2,3}|[a-z]{3}_[A-Z][a-z]{3})", value, re.ASCII) is not None
+
+
 FLORES_COMMON = {
     "en": "eng_Latn", "zh": "zho_Hans", "zh-cn": "zho_Hans", "zh-hans": "zho_Hans",
     "zh-tw": "zho_Hant", "zh-hant": "zho_Hant", "yue": "yue_Hant",
@@ -210,7 +225,7 @@ def _normalize_tag(tag: str) -> str:
             "chi": "zh", "zho": "zh", "chs": "zh", "cht": "zh"}.get(tag, tag)
 
 
-# 语言码归一化（原 Argos 的映射表，现在只用来给 prompt 里写语言名）
+# 语言码归一化，供 prompt 语言名解析使用
 _LANG_CODES = {
     "en": "en", "zh": "zh", "cmn": "zh", "zho": "zh", "zh-cn": "zh", "zh-tw": "zt",
     "ja": "ja", "jpn": "ja", "ko": "ko", "kor": "ko", "fr": "fr", "de": "de",
@@ -229,7 +244,7 @@ def lang_code(code: str | None) -> str:
     return _LANG_CODES.get(raw.split("-")[0], raw.split("-")[0])
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 模型输出的文本判定（原 services/llm.py；清洗、翻译校验、字幕过滤共用）
+# 模型输出的文本判定（清洗、翻译校验、字幕过滤共用）
 # ─────────────────────────────────────────────────────────────────────────────
 THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
 LINE_RE = re.compile(r"^\s*(\d+)\s*[|｜]\s*(.*?)\s*$")

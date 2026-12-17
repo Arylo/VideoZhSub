@@ -1,6 +1,6 @@
 # 引擎、速度与评分
 
-> [← 返回 README](../README.md) · [配置（.env 与环境变量）](config.md) · [翻译记忆库与统计](memory.md)
+> [← 返回 README](../../README.md) · [配置（.env 与环境变量）](config.md) · [翻译记忆库与统计](memory.md)
 
 这一页只讲**口径**：快不快、怎么判断某个引擎能不能用、分数怎么算。
 具体有哪些模型、各自解析到哪个文件，用 `python -m videosub.modelhub list` 看
@@ -28,25 +28,34 @@
 
 - 文本会话**按用途分开**（清洗 / 翻译各一条），因为两者的 KV cache 模式完全不同
 - 清洗阶段几路同时驻留，干完立即释放；翻译阶段**用一条放一条**，任何时刻显存里最多一个翻译模型
-- 每个视频**单独起一个进程**（`--no-isolate` 可关）：模型、显存、GPU 后端状态全部归还重来，
+- 每个视频**固定单独起一个进程**（不能关闭）：模型、显存、GPU 后端状态全部归还重来，
   一个文件撑爆显存也不会连累后面的文件
 - 核显的显存是共享内存（UMA），装不下四五个 4B；顶不住时会自动退回 CPU 重开，不会整批报错
 
 ## 引擎体检
 
 ```bat
-python cli/check_engines.py                 :: 测模型表里全部可用翻译引擎（加载 + 翻 3 句 + 测速）
-python cli/check_engines.py --disable-bad   :: 跑不起的在 adapters/*.json 里标 status: disabled
+python cli/check_engines.py                 :: 体检本机模型表中受支持的 GGUF 翻译模型
+python cli/check_engines.py --engines hy_mt,galtransl  :: 只测指定模型
 ```
 
-判定「用不了」：模型文件不存在、加载失败（架构不支持）、一句都翻不出来、每行 > 25 秒。
+体检流程是加载、翻 3 句、测速。它可重测本机状态为 `pending` / `error` / `ok` / `missing` 的模型，
+不能用自动候选的「仅 `ok`」筛选来漏掉待检或失败模型。`disabled` 不体检，须先恢复到 `pending`，
+不能直接标成 `ok`；当前没有本机停用/解除的 CLI 命令。
 
-`--disable-bad` 写的是**该模型自己的适配器 json**（`status` + `note` 里的原因），
-下次 `python -m videosub.modelhub db sync` 后它就不再进模型表。模型文件留在硬盘上，
-以后换了 llama.cpp / 补了模型，把 `status` 改回 `ok` 再 `db sync` 就能重新参与。
+判定「用不了」：模型文件不存在、加载失败（架构不支持）、一句都翻不出来、每行 > 25 秒。
+文件缺失写 `model_file.status=missing`，其它检查失败写 `error`，立即报错退出 `1`，不继续检查后续模型；
+通过写 `ok`。所有受检模型通过才返回 `0`。体检结果更新 `model_file`。
+修复依赖或补好文件后可重跑体检；`db sync` 不能凭文件存在把 `pending` / `error` 洗回 `ok`。
+
+**覆盖范围有限**：当前仅支持 GGUF 翻译模型，NLLB 被跳过，ASR / 对齐 / VAD / 评分等其它角色不在此命令内。
+新装这些模型仍为 `pending`，目前不能靠此命令升为 `ok`；`verify` 的角色覆盖也不是加载体检。
+其中 NLLB 的 `pending` 会被排除于自动翻译候选；其它角色的现有选择和 `require_roles()` 仍按 catalog 与文件解析，
+尚非六角色统一 DB 状态门禁。
+既有且文件未变的 `ok` 保留，并不表示新版补验过所有角色。状态与升级影响见 [模型清单](models.md#本机状态与体检)和 [升级说明](upgrade.md#本机模型状态升级)。
 
 集数多的时候不用全开：`--engines galtransl,hy_mt,qwen3` 只跑这几个
-（默认是模型表里全部可用的翻译引擎）。
+（主流程默认仅选模型表里 `status=ok` 且路径非空的翻译引擎；这与体检候选范围不同）。
 
 ## 评分口径
 

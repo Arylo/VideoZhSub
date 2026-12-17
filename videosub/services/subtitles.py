@@ -115,7 +115,7 @@ def build_cues(segments: list[dict], geo: dict, is_cjk: bool) -> list[dict]:
             cue["end"] = cue["start"] + 0.35
         if cleaned and cue["start"] < cleaned[-1]["end"]:
             # 消重叠：上一句先收尾（不能比它自己还短），收不动就把这一句往后挪——
-            # 宁可整体偏几十毫秒，也不能丢文本（旧写法用 max() 反而会造出重叠）
+            # 允许微调时间轴以消除重叠，保留全部文本。
             prev = cleaned[-1]
             prev["end"] = min(prev["end"], max(prev["start"] + 0.02, cue["start"] - 0.02))
             cue["start"] = max(cue["start"], prev["end"] + 0.01)
@@ -269,7 +269,8 @@ def clean_marker_text(cfg: dict, clean_fp: str) -> str:
 
 def read_clean_marker(path: Path) -> str | None:
     """从原语言字幕里读出清洗指纹（没有标记就是 None）。"""
-    segs = read_subtitle(path)
+    # 标记正是这里要找的内容，不能按正文读取时默认的 skip_marker 把它滤掉。
+    segs = read_subtitle(path, skip_marker=False)
     for seg in segs[:2]:
         text = (seg.get("text") or "").strip()
         if text.startswith(CLEAN_MARKER_PREFIX):
@@ -490,4 +491,3 @@ def drop_noise_segments(segments: list[dict]) -> list[dict]:
             continue
         kept.append(seg)
     return kept
-

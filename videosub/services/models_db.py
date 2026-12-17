@@ -5,8 +5,8 @@
     videosub/migrations/*.sql  表结构（库文件 cache/zhsub.db，和翻译记忆库同一个）
     services/models_db.py      这两张表的读写
 
-    model       身份：name（catalog 名）/ id（= json 里声明的 id）/ label / role
-    model_file  会变的事实：path / status（ok·disabled·missing）/ bytes / synced_at / is_fast
+    model       身份：id（= json 里声明的 id，主键）/ name（catalog 名，唯一）/ label / role
+    model_file  本机状态：ok / pending / error / disabled / missing；路径、大小与时间
 
 model id 写在适配器 json 里（`catalog.model_id`），**不是**从权重文件算的：
 换名字、换路径、重下同一个模型都不会让历史译文的归属断掉，也不用读几个 G 的 gguf。
@@ -25,6 +25,7 @@ model id 写在适配器 json 里（`catalog.model_id`），**不是**从权重�
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -47,11 +48,18 @@ def _size(path: Path) -> int:
     except OSError:
         return 0
 
-def _status(meta: dict, found: Path | None) -> str:
-    """adapters 声明的状态 + 磁盘实际情况 → ok / disabled / missing。"""
+def _status(meta: dict, found: Path | None, old: dict | None, size: int | None) -> str:
+    """扫描只确认文件事实，不能把未体检或失败的文件提升为 ok。"""
     if meta.get("status", "ok") != "ok":
         return "disabled"
-    return "ok" if found else "missing"
+    if old and old["status"] == "disabled":
+        return "pending"
+    if found is None:
+        return "missing"
+    if (old and old["path"] == str(found) and old["bytes"] == size
+            and old["status"] in ("ok", "pending", "error")):
+        return old["status"]
+    return "pending"
 
 class ModelTable(Store):
     """模型表（hard：出错就抛，调用方自己决定要不要兜）。"""
@@ -62,64 +70,125 @@ class ModelTable(Store):
     # ── 写 ─────────────────────────────────────────────────────────────────
     def sync(self, log=None) -> dict:
         """扫一遍磁盘写库。**不动 is_fast**（那是人工标记）；id 用 json 里声明的那个。"""
-        now = time.time()
-        ok = missing = 0
+        found_count = missing = 0
         keep = set(modelhub.catalog.MODELS)
         with self.db:
+            self.db.execute("UPDATE model_file SET status=status WHERE 0")
+            now = time.time()
             for name, meta in modelhub.catalog.MODELS.items():
                 # 禁用的模型不看盘：resolve 会递归列目录，没必要为它花时间
                 disabled = meta.get("status", "ok") != "ok"
                 found = None if disabled else modelhub.resolve.resolve(name)
-                status = _status(meta, found)
+                size = _size(found) if found else None
+                old_row = self.db.execute(
+                    "SELECT path, status, bytes FROM model_file WHERE name=?", (name,)).fetchone()
+                old = dict(old_row) if old_row is not None else None
+                status = _status(meta, found, old, size)
                 self.db.execute(
-                    """INSERT INTO model (name, id, label, role) VALUES (?, ?, ?, ?)
-                       ON CONFLICT(name) DO UPDATE SET
-                         id=excluded.id, label=excluded.label, role=excluded.role""",
-                    (name, modelhub.catalog.model_id(name), meta["label"],
-                     ",".join(meta.get("roles", []))))
+                    """INSERT INTO model (id, name, label, role, updated_at) VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET
+                         name=excluded.name, label=excluded.label, role=excluded.role,
+                         updated_at=CASE WHEN model.name IS NOT excluded.name
+                           OR model.label IS NOT excluded.label
+                           OR model.role IS NOT excluded.role
+                         THEN excluded.updated_at ELSE model.updated_at END""",
+                     (modelhub.catalog.model_id(name), name, meta["label"],
+                      ",".join(meta.get("roles", [])), now))
                 self.db.execute(
-                    """INSERT INTO model_file (name, path, status, bytes, synced_at, is_fast)
-                       VALUES (?, ?, ?, ?, ?, 0)
+                    """INSERT INTO model_file
+                         (name, path, status, bytes, synced_at, is_fast, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 0, ?, ?)
                        ON CONFLICT(name) DO UPDATE SET
-                         path=excluded.path, status=excluded.status,
-                         bytes=excluded.bytes, synced_at=excluded.synced_at""",
-                    (name, str(found) if found else None, status,
-                     _size(found) if found else None, now))
+                          path=excluded.path, status=excluded.status,
+                          bytes=excluded.bytes, synced_at=excluded.synced_at,
+                          updated_at=CASE WHEN model_file.path IS NOT excluded.path
+                            OR model_file.status IS NOT excluded.status
+                            OR model_file.bytes IS NOT excluded.bytes
+                          THEN excluded.updated_at ELSE model_file.updated_at END""",
+                     (name, str(found) if found else None, status,
+                      size, now, now, now))
                 if status == "missing":
                     missing += 1
-                elif status == "ok":
-                    ok += 1
+                if found is not None:
+                    found_count += 1
             # adapters/*.json 里删掉的模型不删行：历史译文还存着它的 id（逻辑关联），
             # 删了报表就 join 不出名字。只把本机状态标成 disabled，让它不再被选中。
             for row in self.query("SELECT name FROM model"):
                 if row["name"] not in keep:
-                    self.db.execute("UPDATE model_file SET status = 'disabled' WHERE name = ?",
-                                    (row["name"],))
-        stats = {"total": len(modelhub.catalog.MODELS), "found": ok, "missing": missing}
+                    self.db.execute(
+                        "UPDATE model_file SET status='disabled', updated_at=? "
+                        "WHERE name=? AND status <> 'disabled'", (now, row["name"]))
+        stats = {"total": len(modelhub.catalog.MODELS), "found": found_count, "missing": missing}
         if log:
-            log(f"  [模型表] {stats['total']} 条：找到 {ok}，缺失 {missing} → {self.path}")
+            log(f"  [模型表] {stats['total']} 条：找到 {found_count}，缺失 {missing} → {self.path}")
         return stats
 
     def set_fast(self, names: list[str]) -> list[str]:
         """重设快速模式的固定主力（其余清零）。非翻译模型会被拒。"""
         with self.db:
-            self.db.execute("UPDATE model_file SET is_fast = 0")
-            for name in names:
-                cur = self.db.execute(
-                    "UPDATE model_file SET is_fast = 1 WHERE name = ? AND status = 'ok' "
-                    "AND EXISTS (SELECT 1 FROM model WHERE model.name = model_file.name "
-                    "            AND model.role LIKE '%translate%')", (name,))
-                if cur.rowcount == 0:
-                    _log(f"  [warn] {name}: 不是可用的翻译模型，跳过")
+            selected = {modelhub.catalog.canonical(name) or name for name in names}
+            available = set(self.translate_engines())
+            for name in selected - available:
+                _log(f"  [warn] {name}: 不是可用的翻译模型，跳过")
+            selected &= available
+            now = time.time()
+            self.db.execute(
+                """UPDATE model_file SET is_fast=0, updated_at=? WHERE is_fast <> 0
+                   AND name NOT IN (SELECT value FROM json_each(?))""",
+                (now, json.dumps(sorted(selected))))
+            for name in selected:
+                self.db.execute(
+                    "UPDATE model_file SET is_fast=1, updated_at=? WHERE name=? AND is_fast <> 1",
+                    (now, name))
         return self.fast_engines()
+
+    def record_check(self, name: str, status: str, *, expected_path: str | None = None,
+                     expected_updated_at: float | None = None,
+                     expected_bytes: int | None = None) -> None:
+        """只记录本机体检结果；停用模型须先经扫描恢复 pending，不能直接改 ok。"""
+        if status not in ("ok", "error", "missing"):
+            raise ValueError(f"无效的体检状态: {status}")
+        name = modelhub.catalog.canonical(name) or name
+        with self.db:
+            self.db.execute("UPDATE model_file SET status=status WHERE 0")
+            row = self.db.execute("SELECT * FROM model_file WHERE name=?", (name,)).fetchone()
+            meta = modelhub.catalog.meta(name)
+            if row is None or meta is None:
+                raise ValueError(f"{name}: 模型尚未扫描入库")
+            if row["status"] == "disabled" or meta.get("status", "ok") != "ok":
+                raise ValueError(f"{name}: 模型已停用，须先恢复 pending 再体检")
+            if expected_updated_at is not None and row["updated_at"] != expected_updated_at:
+                raise ValueError(f"{name}: 体检期间本机状态已变化，请重新体检")
+            if expected_bytes is not None and row["bytes"] != expected_bytes:
+                raise ValueError(f"{name}: 体检期间模型大小已变化，请重新体检")
+            found = modelhub.resolve.resolve(name)
+            path = str(found) if found else None
+            size = _size(found) if found else None
+            if status != "missing" and (path is None or path != row["path"]
+                    or size != row["bytes"] or (expected_path is not None and path != str(expected_path))):
+                raise ValueError(f"{name}: 体检期间模型文件已变化，请重新扫描并体检")
+            if status == "missing" and found is not None:
+                raise ValueError(f"{name}: 模型文件仍存在，不能记录为 missing")
+            self.db.execute(
+                """UPDATE model_file SET status=?, path=?, bytes=?, updated_at=?
+                   WHERE name=? AND (status IS NOT ? OR path IS NOT ? OR bytes IS NOT ?)""",
+                (status, path, size, time.time(), name, status, path, size))
+
+    def check_engines(self) -> list[str]:
+        """体检可选择未检/失败/缺失的翻译模型；停用模型不可直接体检启用。"""
+        return [r["name"] for r in self.query(
+            """SELECT m.name FROM model m JOIN model_file f ON f.name=m.name
+               WHERE m.role LIKE '%translate%' AND f.status IN ('ok','pending','error','missing')
+               ORDER BY m.rowid""")]
 
     # ── 读 ─────────────────────────────────────────────────────────────────
     def rows(self) -> list[dict]:
-        """全部模型（model + model_file 拼平，9 列）。"""
+        """全部模型（身份与本机状态拼平，包含创建及变更时间）。"""
         return self.query(
             "SELECT m.name AS name, m.id AS id, m.label AS label, m.role AS role, "
             "f.path AS path, f.status AS status, f.bytes AS bytes, "
-            "f.synced_at AS synced_at, f.is_fast AS is_fast "
+            "f.synced_at AS synced_at, f.is_fast AS is_fast, "
+            "f.created_at AS created_at, f.updated_at AS updated_at "
             "FROM model m JOIN model_file f ON f.name = m.name ORDER BY m.role, m.name")
 
     def missing(self) -> list[dict]:
@@ -176,25 +245,27 @@ def fast_engines(path: Path | str | None = None) -> list[str]:
         return table.fast_engines()
 
 def translate_engines(path: Path | str | None = None) -> list[str]:
-    """翻译引擎列表（标准模式用）。表里查不到（新机器 / 还没 sync）就退回 catalog。"""
+    """模型表里本机可用、role 含 translate 的引擎（标准模式用）。"""
     with ModelTable(path) as table:
-        names = table.translate_engines()
-    if names:
-        return names
-    from ..modelhub import catalog
-
-    return catalog.translate_engines()
+        return table.translate_engines()
 
 def clean_engines(path: Path | str | None = None) -> list[str]:
-    """role 含 clean 且本机可用的模型；表里查不到就退回 catalog。"""
+    """模型表里本机可用、role 含 clean 的引擎。"""
     with ModelTable(path) as table:
-        names = table.clean_engines()
-    if names:
-        return names
-    from ..modelhub import catalog
-
-    return catalog.clean_engines()
+        return table.clean_engines()
 
 def set_fast(names: list[str], path: Path | str | None = None) -> list[str]:
     with ModelTable(path) as table:
         return table.set_fast(names)
+
+def check_engines(path: Path | str | None = None) -> list[str]:
+    with ModelTable(path) as table:
+        return table.check_engines()
+
+def record_check(name: str, status: str, *, expected_path: str | None = None,
+                 expected_updated_at: float | None = None,
+                 expected_bytes: int | None = None,
+                 path: Path | str | None = None) -> None:
+    with ModelTable(path) as table:
+        table.record_check(name, status, expected_path=expected_path,
+                           expected_updated_at=expected_updated_at, expected_bytes=expected_bytes)

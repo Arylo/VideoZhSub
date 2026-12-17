@@ -12,7 +12,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--video-only", action="store_true", help="只生成烧字幕成片")
     ap.add_argument("--both", action="store_true", help="字幕 + 成片都要")
     ap.add_argument("--no-translate", action="store_true")
-    ap.add_argument("--redo", action="store_true", help="忽略缓存与已生成标记，重算")
     ap.add_argument("--recursive", action="store_true", help="文件夹向下递归扫描")
     ap.add_argument("--no-memory", action="store_true",
                     help="不用 SQLite 翻译记忆库（所有行重新翻）")
@@ -32,8 +31,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="删掉 work 目录里残留的 audio.wav（字幕缓存不动）后退出")
     ap.add_argument("--skip-done", action="store_true",
                     help="已有 .zh.srt 就跳过（默认不跳，总是重算并用新结果覆盖）")
-    ap.add_argument("--no-isolate", action="store_true",
-                    help="整批共用一个进程（默认每个视频单独起进程，显存/状态不互相污染）")
     ap.add_argument("--print-models", action="store_true",
                     help="打印每个模型解析到的文件后退出")
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)

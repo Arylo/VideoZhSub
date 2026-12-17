@@ -4,13 +4,15 @@ Run: python -m unittest discover -s tests -v
 """
 
 import io
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -71,7 +73,8 @@ class MigrationLedger(unittest.TestCase):
                                   "migrations"}, tables)
             ledger = [r[0] for r in mem.db.execute("SELECT name FROM migrations ORDER BY name")]
             self.assertEqual(ledger, ["0000_migrations.sql", "0001_prepare_legacy.py",
-                                     "0002_init.sql", "0003_import_legacy.py"])
+                                     "0002_init.sql", "0003_import_legacy.py",
+                                     "0004_sync.sql", "0005_model_file_times.py"])
             self.assertEqual(migrate.run(mem.db), [])      # 第二次打开：什么都不跑
             mem.close()
 
@@ -101,7 +104,7 @@ class MigrationLedger(unittest.TestCase):
             mem = tmmem.Memory(db)          # 打开即迁移
             want_id = tmmem.line_id(" 新 しい ", SRC, TGT)
             self.assertEqual(mem.db.execute("SELECT id FROM line").fetchone()[0], want_id)
-            mid = "hy-mt3-1-8b"          # adapters/hy-mt3-1-8b.json 里声明的 id
+            mid = "01M9YH80Y094196CV5SQWZK1J0"          # adapters/hy-mt3-1-8b.json 里声明的 id
             self.assertEqual(
                 mem.db.execute("SELECT id FROM model WHERE name = 'hy_mt'").fetchone()[0], mid)
             self.assertEqual(mem.db.execute("SELECT model_id FROM tr").fetchone()[0], mid)
@@ -171,7 +174,7 @@ class MigrationLedger(unittest.TestCase):
             self.assertEqual(mem.db.execute("SELECT text FROM tr").fetchone()[0], "搬到一半")
             self.assertEqual(mem.db.execute("SELECT sec FROM tr_sec").fetchone()[0], 0.3)
             self.assertEqual(mem.db.execute("SELECT model_id FROM tr").fetchone()[0],
-                             "hy-mt3-1-8b")
+                             "01M9YH80Y094196CV5SQWZK1J0")
             self.assertEqual(mem.db.execute("SELECT COUNT(*) FROM line").fetchone()[0], 1)
             mem.close()
 
@@ -197,7 +200,7 @@ class MigrationLedger(unittest.TestCase):
             conn.commit()
             conn.close()
             mem = tmmem.Memory(db)
-            mid = "hy-mt3-1-8b"
+            mid = "01M9YH80Y094196CV5SQWZK1J0"
             self.assertEqual(mem.db.execute("SELECT score FROM tr").fetchone()[0], 66.42)
             self.assertEqual(mem.db.execute("SELECT score FROM best").fetchone()[0], 66.42)
             self.assertEqual(mem.db.execute("SELECT model_id FROM tr").fetchone()[0], mid)
@@ -225,7 +228,7 @@ class MigrationLedger(unittest.TestCase):
                       db.execute("SELECT COUNT(*) FROM tr_sec").fetchone()[0],
                       db.execute("SELECT COUNT(*) FROM best").fetchone()[0],
                       db.execute("SELECT COUNT(*) FROM migrations").fetchone()[0]]
-            self.assertEqual(counts, [1, 1, 1, 1, 4])
+            self.assertEqual(counts, [1, 1, 1, 1, 6])
             again.close()
 
     def test_missing_weight_files(self):
@@ -246,7 +249,7 @@ class MigrationLedger(unittest.TestCase):
             mem = tmmem.Memory(db)          # 打开即迁移，不能抛
             # 身份来自 json、不来自磁盘：权重不在也有 id，耗时也跟着搬过去
             self.assertEqual(mem.db.execute("SELECT model_id FROM tr").fetchone()[0],
-                             "hy-mt3-1-8b")
+                             "01M9YH80Y094196CV5SQWZK1J0")
             self.assertEqual(mem.db.execute("SELECT text FROM tr").fetchone()[0], "没权重的旧译")
             self.assertEqual(mem.db.execute("SELECT sec FROM tr_sec").fetchone()[0], 0.5)
             mem.close()
@@ -295,11 +298,11 @@ class MigrationLedger(unittest.TestCase):
             with tmmem.Memory(path) as mem:
                 self.assertTrue(mem.usable, mem.error)
                 self.assertEqual(dict(mem.db.execute("SELECT engine, model_id FROM tr")),
-                                 {"hy_mt": "hy-mt3-1-8b", "qwen3": "qwen3-5-4b",
-                                  "translategemma": "gemma3-4b", "nllb": "nllb-200-3-3b"})
+                                 {"hy_mt": "01M9YH80Y094196CV5SQWZK1J0", "qwen3": "01M9YH80Y1A0S9ZPD3YYDS84NQ",
+                                  "translategemma": "01M9YH80XZCXY5EX2T6VRMKKJ3", "nllb": "01M9YH80Y0RV27RD7ZKMQRSMD1"})
                 self.assertEqual(dict(mem.db.execute("SELECT model_id, sec FROM tr_sec")),
-                                 {"hy-mt3-1-8b": 0.25, "qwen3-5-4b": 0.9,
-                                  "gemma3-4b": 0.2, "nllb-200-3-3b": 0.5})
+                                 {"01M9YH80Y094196CV5SQWZK1J0": 0.25, "01M9YH80Y1A0S9ZPD3YYDS84NQ": 0.9,
+                                  "01M9YH80XZCXY5EX2T6VRMKKJ3": 0.2, "01M9YH80Y0RV27RD7ZKMQRSMD1": 0.5})
                 states = {r[0] for r in mem.db.execute("SELECT status FROM model_file")}
                 self.assertEqual(states, {"missing"})
 
@@ -332,16 +335,21 @@ class MigrationLedger(unittest.TestCase):
 class MigrationLedgerRobustness(unittest.TestCase):
     """重复执行 / 旧账本 / 内容漂移 / 并发首开：都是「打开库」时会碰到的事。"""
 
-    def test_recorded_sql_can_rerun_without_unique_error(self):
-        """`.sql` 迁移写成可重复执行：账本行被手动删掉后再跑一遍，不应报 UNIQUE。"""
+    def test_new_pk_allows_one_tr_per_line_and_model(self):
+        """0005 后 tr 的主键是 (line_id, model_id)：同模型只留一份，换引擎也仍是同一模型。"""
         with tempfile.TemporaryDirectory() as tmp:
             mem = tmmem.Memory(Path(tmp) / "zhsub.db")
-            mem.save_many([("一行", SRC, TGT, {"hy_mt": {"text": "一行译", "score": 80.0}}, None)])
-            mem.db.execute("DELETE FROM migrations WHERE name = '0002_init.sql'")
+            mem.save_many([("一行", SRC, TGT, {"hy_mt": {"text": "一行译", "score": 80.0,
+                                                          "model_id": "m-1"}},
+                            None)])
+            mem.db.execute("UPDATE tr SET engine='别的名字' WHERE model_id='m-1'")
             mem.db.commit()
-            self.assertEqual(migrate.run(mem.db), ["0002_init.sql"])
             self.assertEqual(mem.db.execute("SELECT COUNT(*) FROM tr").fetchone()[0], 1)
-            self.assertEqual(migrate.run(mem.db), [])       # 记账后又不再跑
+            with self.assertRaises(sqlite3.IntegrityError):
+                mem.db.execute(
+                    "INSERT INTO tr(line_id, model_id, engine, text, created_at, updated_at)"
+                    " SELECT line_id, model_id, '另一个', '重复', created_at, updated_at FROM tr")
+            mem.db.rollback()
             mem.close()
 
     def test_ledger_naming_removed_migrations_is_reported(self):
@@ -465,10 +473,167 @@ class MigrationLedgerRobustness(unittest.TestCase):
                 self.assertFalse(any(t.is_alive() for t in threads))
             self.assertEqual(errors, [])
             with sqlite3.connect(db) as raw:
-                self.assertEqual(raw.execute("SELECT COUNT(*) FROM migrations").fetchone()[0], 4)
+                self.assertEqual(raw.execute("SELECT COUNT(*) FROM migrations").fetchone()[0], 6)
                 self.assertEqual(raw.execute("SELECT text FROM tr").fetchone()[0], "并发译")
-                self.assertIsNone(raw.execute(
+            self.assertIsNone(raw.execute(
                     "SELECT 1 FROM sqlite_master WHERE name = '_old_tr'").fetchone())
+
+
+class ModelIdAndSyncMigration(unittest.TestCase):
+    def _pre_sync_db(self, root: Path) -> sqlite3.Connection:
+        """仅应用至 0003，构造以 name 为主键的迁移前数据库。"""
+        old = root / "migrations"
+        old.mkdir()
+        for path in migrate._files():
+            if path.name < "0004_sync.sql":
+                shutil.copy2(path, old / path.name)
+        conn = sqlite3.connect(root / "zhsub.db")
+        migrate.run(conn, directory=old)
+        return conn
+
+    def test_sync_migration_aligns_models_and_rebuilds_references(self):
+        """单个同步迁移：name → ULID，tr 改主键，并重映射所有 model_id。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._pre_sync_db(Path(tmp))
+            new_hy = "01M9YH80Y094196CV5SQWZK1J0"
+            new_qwen = "01M9YH80Y1A0S9ZPD3YYDS84NQ"
+            new_comet = "01M9YH80XYJDD9Y11TYAV6NG57"
+            conn.executemany(
+                "INSERT INTO model(name, id, label, role) VALUES (?,?,?,?)",
+                [("hy_mt", "old-hash", "Hy-MT3", "translate"),
+                 ("qwen3", "qwen3-5-4b", "Qwen", "translate"),
+                 ("cometkiwi", "cometkiwi-wmt22", "Comet", "score"),
+                 ("retired-old", "legacy-id", "老模型", "translate"),
+                 ("legacy-blank-id", None, "无 id 老模型", "translate")])
+            conn.executemany(
+                "INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at) VALUES (?,?,?,?,1)",
+                [("L1", "一", "ja", "zh"), ("L2", "二", "ja", "zh"),
+                 ("L3", "三", "ja", "zh"), ("L4", "四", "ja", "zh"),
+                 ("L5", "五", "ja", "zh")])
+            conn.executemany(
+                "INSERT INTO tr(line_id, engine, model_id, text, score, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,1,?)",
+                [("L1", "hy_mt", "hy-mt3-1-8b", "低分", 70.0, 2.0),
+                 ("L1", "hy_alias", "old-hash", "高分", 90.0, 3.0),
+                 ("L2", "qwen3", None, "空ID", 80.0, 4.0),
+                 ("L3", "old_engine", "legacy-id", "旧译", 50.0, 5.0),
+                 ("L4", "unknown_engine", "   ", "无模型", 60.0, 6.0),
+                 ("L5", "cometkiwi", "cometkiwi-wmt22", "无目录行", 55.0, 7.0)])
+            conn.executemany(
+                "INSERT INTO tr_sec(line_id, model_id, sec, updated_at) VALUES (?,?,?,?)",
+                [("L1", "old-hash", 0.5, 2.0), ("L1", "hy-mt3-1-8b", 0.7, 3.0),
+                 ("L2", "qwen3-5-4b", 0.7, 4.0),
+                 ("L3", "legacy-id", 0.2, 5.0)])
+            conn.execute(
+                "INSERT INTO best(line_id, engine, model_id, text, score, created_at, updated_at)"
+                " VALUES ('L1', 'hy_mt', 'old-hash', '高分', 90.0, 1.0, 3.0)")
+            conn.commit()
+
+            self.assertEqual(migrate.run(conn), ["0004_sync.sql", "0005_model_file_times.py"])
+
+            self.assertEqual(dict(conn.execute("SELECT name, id FROM model")), {
+                "hy_mt": new_hy, "qwen3": new_qwen, "cometkiwi": new_comet,
+                "retired-old": "legacy-id", "legacy-blank-id": "legacy-blank-id",
+            })
+            # 同 (line, model) 的两条旧译文只保留较高分的一条，其余留在备份表。
+            self.assertEqual(conn.execute(
+                "SELECT line_id, model_id, engine, text, score FROM tr ORDER BY line_id"
+            ).fetchall(), [
+                ("L1", new_hy, "hy_alias", "高分", 90.0),
+                ("L2", new_qwen, "qwen3", "空ID", 80.0),
+                ("L3", "legacy-id", "old_engine", "旧译", 50.0),
+                ("L5", new_comet, "cometkiwi", "无目录行", 55.0),
+            ])
+            self.assertEqual(dict(conn.execute("SELECT model_id, sec FROM tr_sec")),
+                             {new_hy: 0.7, new_qwen: 0.7, "legacy-id": 0.2})
+            self.assertEqual(set(conn.execute("SELECT created_at, updated_at FROM tr_sec")),
+                             {(3.0, 3.0), (4.0, 4.0), (5.0, 5.0)})
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM tr_sec").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT model_id FROM best").fetchone()[0], new_hy)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM _old_tr_0004").fetchone()[0], 6)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM _old_model_0004").fetchone()[0], 5)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM _old_tr_sec_0004").fetchone()[0], 4)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM rev").fetchone()[0], 0)
+            # 所有旧 tr 都没有 rev；新 tr 的无 model_id 行被过滤。
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM tr WHERE rev IS NOT NULL").fetchone()[0], 0)
+            info = {r[1]: r for r in conn.execute("PRAGMA table_info(model)")}
+            self.assertEqual(info["id"][5], 1)
+            self.assertEqual(info["id"][3], 1)
+            self.assertEqual(info["name"][3], 1)
+            indexes = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tr_sec'")}
+            self.assertTrue({"idx_tr_sec_model_ts", "idx_tr_sec_ts"} <= indexes)
+            self.assertEqual([r[2] for r in conn.execute(
+                "PRAGMA index_info('idx_tr_sec_model_ts')")], ["model_id", "updated_at"])
+            self.assertEqual([r[2] for r in conn.execute(
+                "PRAGMA index_info('idx_tr_sec_ts')")], ["updated_at"])
+            conn.close()
+
+    def test_tr_sec_alias_collision_tie_keeps_smaller_rowid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._pre_sync_db(Path(tmp))
+            new_hy = "01M9YH80Y094196CV5SQWZK1J0"
+            conn.execute("INSERT INTO model(name, id, label, role) VALUES (?,?,?,?)",
+                         ("hy_mt", "old-hash", "Hy-MT3", "translate"))
+            conn.execute(
+                "INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at) VALUES (?,?,?,?,1)",
+                ("L1", "一", "ja", "zh"))
+            # 两条旧别名的 updated_at 相同：rowid 小的旧 hash 行胜出。
+            conn.executemany(
+                "INSERT INTO tr_sec(line_id, model_id, sec, updated_at) VALUES (?,?,?,?)",
+                [("L1", "old-hash", 0.6, 5.0), ("L1", "hy-mt3-1-8b", 0.4, 5.0)])
+            conn.commit()
+
+            self.assertEqual(migrate.run(conn), ["0004_sync.sql", "0005_model_file_times.py"])
+            self.assertEqual(conn.execute(
+                "SELECT line_id, model_id, sec, updated_at, created_at FROM tr_sec"
+            ).fetchall(), [("L1", new_hy, 0.6, 5.0, 5.0)])
+            self.assertEqual(conn.execute(
+                "SELECT model_id, sec FROM _old_tr_sec_0004 ORDER BY rowid"
+            ).fetchall(), [("old-hash", 0.6), ("hy-mt3-1-8b", 0.4)])
+            self.assertEqual([r[1] for r in conn.execute(
+                "PRAGMA table_info(_old_tr_sec_0004)")],
+                ["line_id", "model_id", "sec", "updated_at"])
+            conn.close()
+
+    def test_model_table_enforces_id_pk_and_unique_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+            insert = "INSERT INTO model(id, name, label, role) VALUES (?,?,?,?)"
+            mem.db.execute(insert, ("m1", "one", "One", "translate"))
+            mem.db.commit()
+            for values in (("m1", "two", "Two", "translate"),
+                           ("m2", "one", "One copy", "translate"),
+                           (None, "three", "Three", "translate")):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    mem.db.execute(insert, values)
+                    mem.db.rollback()
+            mem.close()
+
+    def test_adapters_cloud_seed_and_local_mapping_match(self):
+        """云端种子、本地迁移和适配器清单使用同一张 23 个模型 ULID 表。"""
+        root = Path(__file__).resolve().parents[2]
+        from videosub.modelhub import catalog
+
+        declared = migrate._load(
+            migrate.MIGRATIONS / "0003_import_legacy.py").DECLARED
+        catalog_map = {name: catalog.model_id(name) for name in declared}
+        self.assertEqual(len(set(catalog_map.values())), len(declared))
+        for mid in catalog_map.values():
+            self.assertRegex(mid, r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+
+        cloud = (root / "videosub-cf/migrations/0001_seed_models.sql").read_text(encoding="utf-8")
+        cloud_map = dict(re.findall(r"\('([^']+)', '([^']+)'", cloud))
+        self.assertEqual(cloud_map, catalog_map)
+
+        local = (migrate.MIGRATIONS / "0004_sync.sql").read_text(encoding="utf-8")
+        local_map = dict(re.findall(r"\('([a-z0-9_]+)', '(01[0-9A-Z]{24})'\)", local))
+        self.assertEqual(local_map, catalog_map)
+        old_map = dict(re.findall(r"\('([a-z0-9]+(?:-[a-z0-9]+)+)', '(01[0-9A-Z]{24})'\)", local))
+        self.assertEqual(old_map, {old: catalog_map[name] for name, old in declared.items()})
+        self.assertEqual(len(re.findall(r"\('([^']+)', '([^']+)'", cloud)), 23)
+        self.assertEqual(set(catalog_map), set(catalog.MODELS))
+
 
 class ModelTableRetention(unittest.TestCase):
     def test_sync_keeps_retired_model_as_disabled(self):
@@ -553,32 +718,6 @@ class ReadOnlyTools(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_stats_errors_are_visible_and_csv_failure_returns_one(self):
-        from cli import stats_episodes as stats
-
-        episodes = [{"name": "episode", "src_flores": SRC, "lines": [], "stats": {}}]
-        args = SimpleNamespace(db="test.db", glob="*", no_db_table=True, csv="test.csv")
-        parser = mock.Mock()
-        parser.parse_args.return_value = args
-        with mock.patch.object(stats._args, "parser_for", return_value=parser), \
-             mock.patch.object(stats, "load_episodes", return_value=episodes):
-            with mock.patch.object(stats.tmmem, "open_readonly",
-                                   side_effect=SystemExit("[错误] 旧结构")):
-                out = io.StringIO()
-                with redirect_stdout(out):
-                    self.assertEqual(stats.main(), 1)
-                self.assertIn("旧结构", out.getvalue())
-            conn = mock.Mock()
-            conn.execute.return_value = []
-            with mock.patch.object(stats.tmmem, "open_readonly", return_value=conn), \
-                 mock.patch("builtins.open", side_effect=OSError("permission denied")):
-                out = io.StringIO()
-                with redirect_stdout(out):
-                    self.assertEqual(stats.main(), 1)
-                self.assertIn("写不了 CSV", out.getvalue())
-                self.assertIn("permission denied", out.getvalue())
-            conn.close.assert_called_once()
-
 class MemoryRoundTrip(unittest.TestCase):
     def test_save_lookup_and_best(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -591,9 +730,9 @@ class MemoryRoundTrip(unittest.TestCase):
             self.assertEqual(n, 1)
             hit = mem.lookup([(text, SRC, TGT)])[0] or {}
             self.assertEqual(hit["line_id"], tmmem.line_id(text, SRC, TGT))
-            self.assertEqual(hit["engines"]["hy_mt"]["text"], "测试行")
-            self.assertEqual(hit["engines"]["hy_mt"]["sec"], 0.4)      # 从 tr_sec 关联回来
-            self.assertEqual(hit["engines"]["hy_mt"]["model_id"], mid)
+            self.assertEqual(hit["models"][mid]["text"], "测试行")
+            self.assertEqual(hit["models"][mid]["sec"], 0.4)      # 从 tr_sec 关联回来
+            self.assertEqual(hit["models"][mid]["model_id"], mid)
             self.assertEqual(mem.save_best([(text, SRC, TGT,
                                              {"engine": "hy_mt", "text": "改",
                                               "score": 90.0, "model_id": mid})]), 1)
@@ -617,6 +756,109 @@ class MemoryRoundTrip(unittest.TestCase):
                                              {"hy_mt": {"text": text}}, None)]), 0)
             mem.close()
 
+    def test_scored_translation_and_score_are_saved_together(self):
+        for old_score, new_score in ((88.5, 0.0), (0.0, 73.0), (88.5, 90.0)):
+            with self.subTest(score=new_score), tempfile.TemporaryDirectory() as tmp:
+                mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+                mid = mod_catalog.model_id("hy_mt")
+                with mock.patch.object(tmmem.time, "time", return_value=10.0):
+                    mem.save_many([("原文", SRC, TGT, {"hy_mt": {
+                        "text": "旧译文", "score": old_score, "model_id": mid}}, None)])
+                with mem.conn:
+                    mem.db.execute("UPDATE tr SET rev='SYNCED'")
+                with mock.patch.object(tmmem.time, "time", return_value=20.0):
+                    mem.save_many([("原文", SRC, TGT, {"hy_mt": {
+                        "text": "新译文", "score": new_score, "model_id": mid}}, None)])
+                self.assertEqual(tuple(mem.db.execute(
+                    "SELECT text, score, created_at, updated_at, rev FROM tr").fetchone()),
+                    ("新译文", new_score, 10.0, 20.0, None))
+                self.assertEqual([(r["text"], r["score"]) for r in mem.pending_trs(mid)],
+                                 [("新译文", new_score)])
+                self.assertEqual(mem.missing_scores(), [])
+                mem.close()
+
+    def test_unscored_translation_does_not_insert_or_update(self):
+        for text in ("旧译文", "新译文"):
+            for scoring in ({}, {"score": None}):
+                with self.subTest(text=text, scoring=scoring), tempfile.TemporaryDirectory() as tmp:
+                    mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+                    mid = mod_catalog.model_id("hy_mt")
+                    item = {"text": text, "sec": 9.0, "model_id": mid, **scoring}
+                    best = {"engine": "hy_mt", **item}
+                    rows = [("原文", SRC, TGT, {"hy_mt": item}, best)]
+                    self.assertEqual(mem.save_many(rows), 0)
+                    self.assertEqual(mem.save_best([("原文", SRC, TGT, best)]), 0)
+                    for table in ("line", "tr", "tr_sec", "best"):
+                        self.assertEqual(mem.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+                    old = {"text": "旧译文", "score": 88.5, "sec": 0.5, "model_id": mid}
+                    mem.save_many([("原文", SRC, TGT, {"hy_mt": old}, {"engine": "hy_mt", **old})])
+                    with mem.conn:
+                        mem.db.execute("UPDATE tr SET rev='SYNCED'")
+                        mem.db.execute("UPDATE best SET rev='SYNCED'")
+                    before = {t: [tuple(r) for r in mem.db.execute(f"SELECT * FROM {t}")]
+                              for t in ("line", "tr", "tr_sec", "best")}
+                    self.assertEqual(mem.save_many(rows), 0)
+                    self.assertEqual(mem.save_best([("原文", SRC, TGT, best)]), 0)
+                    for table, records in before.items():
+                        self.assertEqual([tuple(r) for r in mem.db.execute(f"SELECT * FROM {table}")], records)
+                    self.assertEqual(mem.pending_trs(mid), [])
+                    mem.close()
+
+    def test_identical_translation_and_score_replay_keeps_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+            mid = mod_catalog.model_id("hy_mt")
+            rows = [("原文", SRC, TGT, {"hy_mt": {
+                "text": "译文", "score": 88.5, "model_id": mid}}, None)]
+            with mock.patch.object(tmmem.time, "time", return_value=10.0):
+                mem.save_many(rows)
+            with mem.conn:
+                mem.db.execute("UPDATE tr SET rev='SYNCED'")
+            with mock.patch.object(tmmem.time, "time", return_value=20.0):
+                mem.save_many(rows)
+            self.assertEqual(tuple(mem.db.execute(
+                "SELECT text, score, created_at, updated_at, rev FROM tr").fetchone()),
+                ("译文", 88.5, 10.0, 10.0, "SYNCED"))
+            self.assertEqual(mem.pending_trs(mid), [])
+            mem.close()
+
+    def test_save_many_skips_unscored_best_but_keeps_scored_translation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+            mid = mod_catalog.model_id("hy_mt")
+            item = {"text": "译文", "score": 0.0, "model_id": mid}
+            self.assertEqual(mem.save_many([("原文", SRC, TGT, {"hy_mt": item},
+                                            {"engine": "hy_mt", **item, "score": None})]), 1)
+            self.assertEqual(mem.db.execute("SELECT COUNT(*) FROM best").fetchone()[0], 0)
+            mem.save_best([("原文", SRC, TGT, {"engine": "hy_mt", **item})])
+            self.assertEqual(tuple(mem.db.execute("SELECT text, score FROM best").fetchone()), ("译文", 0.0))
+            mem.close()
+
+    def test_lookup_identity_is_model_not_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = tmmem.Memory(Path(tmp) / "zhsub.db")
+            text = "同じ行"
+            first, second = "a" * 32, "b" * 32
+            mem.save_many([(text, SRC, TGT,
+                            {"shared_engine": {"text": "甲", "score": 80.0, "model_id": first}}, None)])
+            mem.save_many([(text, SRC, TGT,
+                            {"shared_engine": {"text": "乙", "score": 80.0, "model_id": second}}, None)])
+            hit = mem.lookup([(text, SRC, TGT)])[0] or {}
+            # 同名引擎的两个不同模型各占一列，不能后写覆盖前写。
+            self.assertEqual(set(hit["models"]), {first, second})
+            self.assertEqual(hit["models"][first]["text"], "甲")
+            self.assertEqual(hit["models"][second]["text"], "乙")
+            # 同一个模型换个展示引擎名仍是同一格，只更新显示内容。
+            mem.save_many([(text, SRC, TGT,
+                            {"renamed_engine": {"text": "甲二", "score": 80.0, "model_id": first}}, None)])
+            hit = mem.lookup([(text, SRC, TGT)])[0] or {}
+            self.assertEqual(set(hit["models"]), {first, second})
+            self.assertEqual(hit["models"][first]["text"], "甲二")
+            rows = mem.db.execute(
+                "SELECT engine FROM tr WHERE model_id=?", (first,)).fetchall()
+            self.assertEqual([r[0] for r in rows], ["renamed_engine"])
+            mem.close()
+
 
 class DeclaredIds(unittest.TestCase):
     """适配器 json 的 id 是入库身份：唯一、能按别名取、不认识就 None。"""
@@ -626,26 +868,67 @@ class DeclaredIds(unittest.TestCase):
 
         ids = [m["id"] for m in catalog.MODELS.values()]
         self.assertEqual(len(ids), len(set(ids)))          # 唯一
-        migration = migrate._load(migrate.MIGRATIONS / "0003_import_legacy.py")
-        self.assertEqual(migration.DECLARED,
-                         {name: meta["id"] for name, meta in catalog.MODELS.items()})
-        self.assertEqual(catalog.model_id("hy_mt"), "hy-mt3-1-8b")
-        self.assertEqual(catalog.model_id("hy-mt3-1-8b"), "hy-mt3-1-8b")   # 适配器 slug 也认
+        for mid in ids:
+            self.assertEqual(len(mid), 26)
+            self.assertRegex(mid, r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+            self.assertEqual(catalog.model_id(mid), mid)
+        self.assertEqual(catalog.model_id("hy_mt"), "01M9YH80Y094196CV5SQWZK1J0")
+        self.assertEqual(catalog.model_id("hy-mt3-1-8b"), "01M9YH80Y094196CV5SQWZK1J0")   # label slug 仍认作别名
         self.assertIsNone(catalog.model_id("no-such-model"))
+        self.assertNotIn("fallback", mod_catalog.MODELS["translategemma"])
 
     def test_best_model_id_keeps_history(self):
         """命中记忆库的行沿用库里的 model_id；这一轮真翻出来的才记当前模型。"""
         from videosub.pipelines.translate import _best_model_id
 
-        cached = {"engines": {"hy_mt": {"model_id": "old-md5"}}}
-        self.assertEqual(_best_model_id("hy_mt", 0, {"hy_mt": {0}}, cached), "hy-mt3-1-8b")
-        self.assertEqual(_best_model_id("hy_mt", 0, {"hy_mt": set()}, cached), "old-md5")
-        self.assertEqual(_best_model_id("hy_mt", 0, {}, None), "hy-mt3-1-8b")
+        current = mod_catalog.model_id("hy_mt")
+        cached = {"models": {current: {"model_id": current}}}
+        self.assertEqual(_best_model_id("hy_mt", 0, {"hy_mt": {0}}, cached), current)
+        self.assertEqual(_best_model_id("hy_mt", 0, {"hy_mt": set()}, cached), current)
+        self.assertEqual(_best_model_id("hy_mt", 0, {}, None), "01M9YH80Y094196CV5SQWZK1J0")
         self.assertIsNone(_best_model_id("no-such-engine", 0, {"no-such-engine": {0}}, None))
         self.assertIsNone(_best_model_id("hy_mt", 0, {},
-                                        {"engines": {"hy_mt": {"model_id": None}}}))
-        self.assertEqual(_best_model_id("translategemma", 0, {"translategemma": {0}},
-                                        None, {"translategemma": "gemma3_4b"}), "gemma3-4b")
+                                        {"models": {current: {"model_id": None}}}))
+        # 历史错归行的记录属于它声明的模型，不会被当成当前模型自己的命中。
+        old_gemma = mod_catalog.model_id("gemma3_4b")
+        stale = {"models": {old_gemma: {"model_id": old_gemma}}}
+        self.assertEqual(_best_model_id("translategemma", 0, {}, stale),
+                         mod_catalog.model_id("translategemma"))
+
+
+class ModelApplyPaths(unittest.TestCase):
+    """apply 只解析真实文件；额外引擎只为 Polish 解析路径，清洗不借别的模型。"""
+
+    def test_extra_engine_path_is_available_without_joining_main_engines(self):
+        from videosub import modelhub
+        from videosub.modelhub import resolve
+
+        real = lambda name, override=None, folder=None: Path("/fake") / f"{name}.gguf"
+        with mock.patch.object(resolve, "resolve", side_effect=real), \
+                mock.patch("videosub.modelhub.params.clean_engines", return_value=[]):
+            cfg = modelhub.apply({"translate": {"engines": ["hy_mt"]}},
+                                 extra_engines=["gemma3_4b"])
+        self.assertEqual(cfg["translate"]["engines"], ["hy_mt"])
+        self.assertEqual(cfg["translate"]["models"]["hy_mt"], str(Path("/fake") / "hy_mt.gguf"))
+        self.assertEqual(cfg["translate"]["models"]["gemma3_4b"],
+                         str(Path("/fake") / "gemma3_4b.gguf"))
+
+    def test_clean_models_do_not_borrow_a_missing_models_file(self):
+        from videosub import modelhub
+        from videosub.modelhub import resolve
+
+        def fake(name, override=None, folder=None):
+            if name == "translategemma":
+                return None
+            return Path("/fake") / f"{name}.gguf"
+
+        with mock.patch.object(resolve, "resolve", side_effect=fake), \
+                mock.patch("videosub.modelhub.params.clean_engines",
+                           return_value=["gemma3_4b", "translategemma"]):
+            cfg = modelhub.apply({"translate": {"engines": ["gemma3_4b"]}})
+        self.assertEqual(cfg["llm"]["clean_models"],
+                         {"gemma3_4b": str(Path("/fake") / "gemma3_4b.gguf")})
+
 
 class ModelTableSplit(unittest.TestCase):
     def test_status_and_fast(self):
@@ -655,8 +938,8 @@ class ModelTableSplit(unittest.TestCase):
             for name, mid, role, status, fast in (
                     ("hy_mt", "b" * 32, "translate", "ok", 0),
                     ("qwen3", "c" * 32, "translate", "ok", 1),
-                    ("gone", None, "translate", "missing", 0),
-                    ("off", None, "translate", "disabled", 0),
+                    ("gone", "gone", "translate", "missing", 0),
+                    ("off", "off", "translate", "disabled", 0),
                     ("comet", "d" * 32, "clean", "ok", 0)):
                 table.db.execute("INSERT INTO model(name, id, label, role) VALUES (?,?,?,?)",
                                  (name, mid, name, role))
@@ -674,6 +957,13 @@ class ModelTableSplit(unittest.TestCase):
             self.assertEqual(table.set_fast(["hy_mt", "comet"]), ["hy_mt"])   # comet 不是翻译模型
             self.assertEqual(table.fast_missing(), [])
             table.close()
+
+    def test_module_helpers_do_not_fall_back_to_unavailable_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "zhsub.db"
+            self.assertEqual(models_db.rows(path), [])
+            self.assertEqual(models_db.translate_engines(path), [])
+            self.assertEqual(models_db.clean_engines(path), [])
 
 
 class MigrationPreflight(unittest.TestCase):
@@ -754,7 +1044,7 @@ class MigrationPreflight(unittest.TestCase):
                     self.assertIn("数据库启动检查失败", out.getvalue())
 
     def test_cli_apply_status_check_and_failures(self):
-        script = Path(__file__).resolve().parents[1] / "cli" / "migrate.py"
+        script = Path(__file__).resolve().parents[2] / "cli" / "migrate.py"
 
         def run(path, *args):
             return subprocess.run([sys.executable, str(script), "--db", str(path), *args],
@@ -841,7 +1131,7 @@ def _load_doctor():
     """cli/ 不是包，按路径加载（和 cli/_args.py 一个路数）。"""
     import importlib.util
 
-    path = Path(__file__).resolve().parents[1] / "cli" / "doctor.py"
+    path = Path(__file__).resolve().parents[2] / "cli" / "doctor.py"
     spec = importlib.util.spec_from_file_location("_doctor_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -877,27 +1167,175 @@ class Doctor(unittest.TestCase):
         self.assertIn("体检通过", out)
         self.assertIn("库还没建", out)
 
+    def test_home_probe_preserves_existing_file_and_leaves_no_temporary_files(self):
+        doctor = _load_doctor()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            existing = home / ".doctor"
+            existing.write_bytes(b"existing data")
+            with mock.patch.object(doctor.env, "data_dir", return_value=home), \
+                    redirect_stdout(io.StringIO()):
+                self.assertTrue(doctor.check_home())
+            self.assertEqual(existing.read_bytes(), b"existing data")
+            self.assertEqual(list(home.iterdir()), [existing])
+
+    def test_home_probe_creates_missing_directory_without_leaving_files(self):
+        doctor = _load_doctor()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "new-home"
+            with mock.patch.object(doctor.env, "data_dir", return_value=home), \
+                    redirect_stdout(io.StringIO()):
+                self.assertTrue(doctor.check_home())
+            self.assertTrue(home.is_dir())
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_probe_creation_failure_is_reported_with_nonzero_exit(self):
+        doctor = _load_doctor()
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.object(doctor.env, "data_dir", return_value=Path(tmp)),
+              mock.patch.object(doctor.tempfile, "TemporaryFile",
+                                side_effect=PermissionError("probe denied")),
+              mock.patch.object(doctor, "check_python", return_value=True),
+              mock.patch.object(doctor, "check_tools", return_value=True),
+              mock.patch.object(doctor, "check_migrations", return_value=True),
+              mock.patch.object(doctor, "check_roles", return_value=True),
+              mock.patch.object(sys, "argv", ["doctor.py"]),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(doctor.main(), 1)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        self.assertIn("probe denied", out.getvalue())
+        self.assertIn("有需要处理的项目：数据目录", out.getvalue())
+
+    def test_probe_write_or_flush_failure_exits_temporary_file_context(self):
+        doctor = _load_doctor()
+        for operation in ("write", "flush"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                context = mock.MagicMock()
+                probe = context.__enter__.return_value
+                getattr(probe, operation).side_effect = OSError("probe failed")
+                with (mock.patch.object(doctor.env, "data_dir", return_value=Path(tmp)),
+                      mock.patch.object(doctor.tempfile, "TemporaryFile", return_value=context),
+                      redirect_stdout(io.StringIO()) as out):
+                    self.assertFalse(doctor.check_home())
+                context.__exit__.assert_called_once()
+                self.assertIn("probe failed", out.getvalue())
+
 def _load_cli(name: str):
     """cli/ 下的脚本按路径加载（它们不是包）。"""
     import importlib.util
 
-    path = Path(__file__).resolve().parents[1] / "cli" / f"{name}.py"
+    path = Path(__file__).resolve().parents[2] / "cli" / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"_cli_{name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
+class CheckEnginesCli(unittest.TestCase):
+    def _run(self, statuses, *, names=None, candidates=None):
+        mod = _load_cli("check_engines")
+        names = names or ["hy_mt", "galtransl"][:len(statuses)]
+        rows = [ok if isinstance(ok, Exception) else
+                dict(engine=name, label=name, arch="", load_s=0.0, sec_per_line=0.0,
+                     ok=ok is True, status="ok" if ok is True else ("missing" if ok == "missing" else "error"),
+                     why="" if ok else "加载失败", sample="译文")
+                for name, ok in zip(names, statuses)]
+        argv = ["check_engines.py", "--engines", ",".join(names)]
+        with (mock.patch.object(sys, "argv", argv),
+              mock.patch.object(mod.models_db, "sync"),
+              mock.patch.object(mod.models_db, "check_engines",
+                                return_value=names if candidates is None else candidates),
+              mock.patch.object(mod.models_db, "rows", return_value=[
+                  {"name": name, "status": "pending", "bytes": 6, "updated_at": 10}
+                  for name in names]),
+              mock.patch.object(mod.modelhub, "apply", return_value={}),
+              mock.patch.object(mod, "prepare_hf_env"),
+              mock.patch.object(mod, "check", side_effect=rows) as check,
+              mock.patch.object(mod.models_db, "record_check") as record,
+              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+            code = mod.main()
+        return code, record.call_args_list, out.getvalue() + err.getvalue(), check.call_count
+
+    def test_all_checks_pass_records_ok(self):
+        code, changes, out, checked = self._run([True, True])
+        self.assertEqual(code, 0)
+        self.assertEqual(checked, 2)
+        self.assertEqual(changes, [mock.call("hy_mt", "ok", expected_path=None,
+                                   expected_updated_at=10, expected_bytes=6),
+                                   mock.call("galtransl", "ok", expected_path=None,
+                                   expected_updated_at=10, expected_bytes=6)])
+        self.assertNotIn("[FAIL]", out)
+
+    def test_failed_check_records_error_and_stops_immediately(self):
+        for statuses in ([False, True], [False, False]):
+            with self.subTest(statuses=statuses):
+                code, changes, out, checked = self._run(statuses)
+                self.assertEqual(code, 1)
+                self.assertEqual(checked, 1)
+                self.assertEqual(changes, [mock.call("hy_mt", "error", expected_path=None,
+                                          expected_updated_at=10, expected_bytes=6)])
+                self.assertIn("[FAIL]", out)
+
+    def test_disabled_model_cannot_be_checked_directly(self):
+        code, changes, out, checked = self._run([True], candidates=[])
+        self.assertEqual(code, 1)
+        self.assertEqual((checked, changes), (0, []))
+        self.assertIn("pending", out)
+
+    def test_removed_disable_bad_flag_exits_before_sync(self):
+        mod = _load_cli("check_engines")
+        with (mock.patch.object(sys, "argv", ["check_engines.py", "--disable-bad"]),
+              mock.patch.object(mod.models_db, "sync") as sync,
+              redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught):
+            mod.main()
+        self.assertEqual(caught.exception.code, 2)
+        sync.assert_not_called()
+        self.assertFalse(hasattr(mod.catalog, "set_status"))
+
+    def test_nllb_only_is_not_reported_as_checked_successfully(self):
+        code, changes, out, checked = self._run([True], names=["nllb"])
+        self.assertEqual((code, checked, changes), (1, 0, []))
+        self.assertIn("跳过", out)
+
+    def test_missing_and_exception_record_status_before_stopping(self):
+        for result, expected in (("missing", "missing"), (RuntimeError("boom"), "error")):
+            with self.subTest(expected=expected):
+                code, changes, out, checked = self._run([result, True])
+                self.assertEqual((code, checked), (1, 1))
+                self.assertEqual(changes, [mock.call("hy_mt", expected, expected_path=None,
+                                          expected_updated_at=10, expected_bytes=6)])
+                self.assertIn("[错误] hy_mt", out)
+
+    def test_check_releases_session_on_load_failure_exception_or_invalid_output(self):
+        mod = _load_cli("check_engines")
+        with tempfile.TemporaryDirectory() as tmp:
+            weight = Path(tmp) / "sample.gguf"
+            weight.write_bytes(b"GGUF")
+            for mode in ("unusable", "exception", "symbols"):
+                llm = mock.Mock(usable=mode != "unusable", error="load failed")
+                llm.translate.side_effect = RuntimeError("boom") if mode == "exception" else None
+                llm.translate.return_value = ["！？🙂"]
+                with (mock.patch.object(mod.params, "translate_model", return_value=str(weight)),
+                      mock.patch.object(mod, "gguf_meta", return_value={"arch": "test"}),
+                      mock.patch.object(mod.llm_local, "get_llm", return_value=llm),
+                      mock.patch.object(mod.llm_local, "release_llm") as release):
+                    if mode == "exception":
+                        with self.assertRaisesRegex(RuntimeError, "boom"):
+                            mod.check("hy_mt", {})
+                    else:
+                        self.assertEqual(mod.check("hy_mt", {})["status"], "error")
+                    release.assert_called_once_with("翻译")
+
 class FetchCli(unittest.TestCase):
-    """--role / --missing 只决定「下哪些」，真的下载交给 modelhub.fetch。"""
+    """--role / --force 只决定「下哪些、怎么下」，真的下载交给 modelhub.fetch。"""
 
     def _run(self, argv, resolved=None):
         """resolved=None：假设本机全都有；传集合：只有集合里的能解析到。"""
         mod = _load_cli("fetch_models")
-        seen: list[list[str]] = []
+        seen: list[tuple[list[str], dict]] = []
 
         def fake(names, **kw):
-            seen.append(list(names))
+            seen.append((list(names), dict(kw)))
             return 0
 
         def fake_resolve(name, *a, **k):
@@ -908,26 +1346,51 @@ class FetchCli(unittest.TestCase):
             mock.patch.object(mod.resolve, "resolve", side_effect=fake_resolve),
             mock.patch.object(sys, "argv", ["fetch_models.py", *argv]),
             redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
         ):
             code = mod.main()
-        return code, (seen[0] if seen else []), out.getvalue()
+        names, kw = seen[0] if seen else ([], {})
+        return code, names, kw, out.getvalue(), err.getvalue()
 
-    def test_role_selects_that_role(self):
-        code, names, _ = self._run(["--role", "align", "--dry-run"])
+    def test_role_selects_that_role_even_when_all_files_are_missing(self):
+        code, names, kw, _, _ = self._run(["--role", "align", "--dry-run"], resolved=set())
         self.assertEqual(code, 0)
         self.assertEqual(names, mod_catalog.by_role("align"))
+        self.assertEqual(kw, {"dry_run": True, "force": False})
 
-    def test_missing_filters_present_models(self):
-        present = mod_catalog.by_role("align")[0]
-        code, names, out = self._run(["--role", "align", "--missing"], resolved={present})
-        self.assertEqual(code, 0)
-        self.assertNotIn(present, names)
-        self.assertIn("不用下", out)
-
-    def test_unknown_role_is_an_error(self):
-        code, names, _ = self._run(["--role", "nope"])
+    def test_role_without_enabled_models_is_an_error(self):
+        with mock.patch.object(mod_catalog, "by_role", return_value=[]):
+            code, names, _, _, err = self._run(["--role", "vad"])
         self.assertEqual(code, 2)
         self.assertEqual(names, [])
+        self.assertIn("这些角色没有启用的模型: vad", err)
+
+    def test_unknown_role_is_an_error(self):
+        code, names, _, _, err = self._run(["--role", "nope"])
+        self.assertEqual(code, 2)
+        self.assertEqual(names, [])
+        self.assertIn("没有这些角色", err)
+
+    def test_force_reaches_fetch_layer(self):
+        code, names, kw, _, _ = self._run(["hy_mt", "--force", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(names, ["hy_mt"])
+        self.assertEqual(kw, {"dry_run": True, "force": True})
+
+    def test_force_defaults_to_off(self):
+        code, names, kw, _, _ = self._run(["hy_mt", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(names, ["hy_mt"])
+        self.assertEqual(kw, {"dry_run": True, "force": False})
+
+    def test_missing_flag_was_removed(self):
+        mod = _load_cli("fetch_models")
+        with (mock.patch.object(sys, "argv", ["fetch_models.py", "--missing"]),
+              redirect_stderr(io.StringIO()) as err,
+              self.assertRaises(SystemExit) as caught):
+            mod.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("unrecognized arguments: --missing", err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,512 @@
+"""每个视频统一子进程、父进程唯一同步与本地 best 策略的回归。"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import sys
+import time
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from videosub.pipelines import main, sync_remote
+from videosub.services import memory as memory_service
+from videosub.services import models_db, remote
+from videosub.tests.test_sync import FakeApi, SyncLocalBase
+
+
+class SyncLockFailureTests(SyncLocalBase):
+    """同步锁拿不到也是同步失败：降级继续，不能抛出主流程。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeApi()
+        self.use_fake(self.fake)
+        lock_path = Path(str(self.mem.path) + ".sync.lock")
+        lock_path.mkdir()
+        self.assertTrue(lock_path.is_dir())
+
+    def _healthy(self):
+        self.mem.transport_ok = True
+        self.mem.push_failed = False
+        self.mem.tr_written = False
+        self.mem.sync_conflicts = {}
+
+    def _assert_stopped(self):
+        self.assertFalse(self.mem.transport_ok)
+        self.assertTrue(self.mem.push_failed)
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(self.fake.pushes, [])
+
+    def test_startup_lock_failure_returns_false_without_network(self):
+        self._healthy()
+        self.assertFalse(sync_remote.startup(self.mem, ["m1"]))
+        self._assert_stopped()
+
+    def test_push_lines_lock_failure_is_swallowed(self):
+        self.add_line()
+        self._healthy()
+        self.assertEqual(sync_remote.push_lines(self.mem), 0)
+        self._assert_stopped()
+
+    def test_push_trs_lock_failure_is_swallowed(self):
+        lid = self.add_line()
+        self.add_tr(lid, model_id="m1")
+        self._healthy()
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self._assert_stopped()
+
+    def test_repair_conflicts_lock_failure_is_swallowed(self):
+        self.mem.sync_conflicts = {"tr:m1": {"line-1": "S1"}}
+        self._healthy()
+        self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        self._assert_stopped()
+
+    def test_finish_lock_failure_is_swallowed(self):
+        self.mem.tr_written = True
+        self._healthy()
+        self.assertEqual(sync_remote.finish(self.mem, time.time() - 1), 0)
+        self._assert_stopped()
+
+    def test_manual_sync_cli_reports_lock_failure_without_traceback(self):
+        path = Path(__file__).resolve().parents[2] / "cli" / "sync.py"
+        spec = importlib.util.spec_from_file_location("_cli_sync_lock_failure", path)
+        assert spec is not None and spec.loader is not None
+        cli_sync = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_sync)
+
+        out = io.StringIO()
+        argv = ["sync.py", "--db", str(self.db_path), "--model", "hy_mt"]
+        with mock.patch.object(remote, "enabled", return_value=True), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(out):
+            code = cli_sync.main()
+        self.assertEqual(code, 1)
+        self.assertIn("手动同步未执行", out.getvalue())
+        self.assertIn("IsADirectoryError", out.getvalue())
+        self.assertNotIn("Traceback", out.getvalue())
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pushes, [])
+
+
+class ChildHandoffTests(unittest.TestCase):
+    def test_flags_carry_final_engines_polish(self):
+        opts = SimpleNamespace(
+            both=False, video_only=False, srt_only=True, no_translate=False,
+            recursive=False, no_memory=False, skip_done=True, fast=True,
+            engines="old_random_engine", polish="old_polish", polish_pct=99.0,)
+        flags = main._child_flags(
+            opts, ["hy_mt", "qwen3"], {"engine": "galtransl", "pct": 25})
+        self.assertEqual(flags, [
+            "--srt-only", "--skip-done", "--engines", "hy_mt,qwen3", "--fast",
+            "--polish", "galtransl", "--polish-pct", "25",
+        ])
+        self.assertNotIn("--remote-best-managed", flags)
+        self.assertNotIn("old_random_engine", flags)
+        self.assertNotIn("old_polish", flags)
+
+    def test_worker_flags_do_not_grant_remote_sync_or_reintroduce_isolation_switch(self):
+        opts = SimpleNamespace(
+            both=False, video_only=False, srt_only=False, no_translate=False,
+            recursive=False, no_memory=False, skip_done=False, fast=False)
+        flags = main._child_flags(opts, ["hy_mt"], None)
+        self.assertNotIn("--remote-best-managed", flags)
+        self.assertNotIn("--sync-ready", flags)
+        self.assertNotIn("--no-isolate", flags)
+        self.assertNotIn("--polish", flags)
+
+    def test_run_child_builds_command_from_final_selection(self):
+        opts = SimpleNamespace(
+            both=False, video_only=False, srt_only=False, no_translate=False,
+            recursive=False, no_memory=False, skip_done=False, fast=True)
+        with mock.patch.object(main.subprocess, "call", return_value=0) as call, \
+                mock.patch.object(main, "log"):
+            code = main._run_child(Path("a.mp4"), opts, 1, 2,
+                                   engines=["hy_mt", "qwen3"],
+                                   polish={"engine": "galtransl", "pct": 25})
+        self.assertEqual(code, 0)
+        cmd = call.call_args.args[0]
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertEqual(cmd[1], str(Path(main.REPO_ROOT) / "cli" / "zhsub.py"))
+        self.assertEqual(cmd[2:4], ["a.mp4", "--child"])
+        self.assertIn("hy_mt,qwen3", cmd)
+        self.assertNotIn("--remote-best-managed", cmd)
+        self.assertNotIn("--no-isolate", cmd)
+        self.assertNotIn("--sync-ready", cmd)
+        self.assertEqual(call.call_args.kwargs, {"cwd": str(main.REPO_ROOT)})
+
+    def test_attach_resets_to_local_only_and_never_grants_push(self):
+        with _TempMemory() as mem:
+            fake = FakeApi()
+            with mock.patch.object(sync_remote, "remote", fake):
+                mem.transport_ok = True
+                mem.tr_written = True
+                mem.push_failed = True
+                mem.sync_conflicts = {"tr:m1": {"line-1": "S1"}}
+                sync_remote.attach(mem)
+                self.assertFalse(mem.transport_ok)
+                self.assertFalse(mem.tr_written)
+                self.assertFalse(mem.push_failed)
+                self.assertEqual(mem.sync_conflicts, {})
+                self.assertFalse(hasattr(mem, "remote_best_managed"))
+                self.assertEqual(sync_remote.push_lines(mem), 0)
+                self.assertEqual(fake.stats, [])
+                self.assertEqual(fake.pushes, [])
+
+
+class CliFlagTests(unittest.TestCase):
+    @staticmethod
+    def _parser():
+        args_path = Path(__file__).resolve().parents[2] / "cli" / "zhsub.args.py"
+        spec = importlib.util.spec_from_file_location("_zhsub_args_no_legacy_flags", args_path)
+        assert spec is not None and spec.loader is not None
+        args_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(args_mod)
+        return args_mod.build_parser()
+
+    def test_removed_switches_are_rejected(self):
+        for flag in ("--no-isolate", "--remote-best-managed", "--sync-ready"):
+            with self.subTest(flag=flag), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    self._parser().parse_args(["video.mp4", flag])
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_child_is_still_an_internal_worker_flag_and_hidden_from_help(self):
+        parser = self._parser()
+        self.assertTrue(parser.parse_args(["video.mp4", "--child"]).child)
+        help_text = parser.format_help()
+        for flag in ("--no-isolate", "--remote-best-managed", "--sync-ready", "--child"):
+            self.assertNotIn(flag, help_text)
+
+
+class _TempMemory:
+    def __enter__(self):
+        import tempfile
+
+        from videosub.services import memory
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.mem = memory.Memory(Path(self._tmp.name) / "zhsub.db")
+        return self.mem
+
+    def __exit__(self, *exc):
+        self.mem.close()
+        self._tmp.cleanup()
+        return False
+
+
+class IsolatedMainTests(SyncLocalBase):
+    """每个视频都交给子进程；只有父进程同步，同步失败不改变视频退出码。"""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeApi()
+        self.use_fake(self.fake)
+        from videosub.modelhub import catalog
+
+        self.hy_id = catalog.model_id("hy_mt")
+        self.qwen_id = catalog.model_id("qwen3")
+        self.gal_id = catalog.model_id("galtransl")
+
+    def _opts(self, **changes):
+        opts = SimpleNamespace(
+            memory_report=False, fix_scores=False, clean_work=False, print_models=False,
+            files=["unused.mp4"], both=False, video_only=False, srt_only=False,
+            no_translate=False, recursive=False, no_memory=False, skip_done=False,
+            engines="", fast=False, polish=None, polish_pct=10.0, child=False,
+        )
+        for key, value in changes.items():
+            setattr(opts, key, value)
+        return opts
+
+    def _child_rows(self, index):
+        lid = f"child-line-{index}"
+        self.add_line(lid, text=f"子进程原文 {index}", created=float(index))
+        self.add_tr(lid, model_id=self.hy_id, engine="hy_mt",
+                    text=f"子进程译文 {index}", score=90.0, updated=float(index))
+        return lid
+
+    def _run_main(self, opts, *, targets=("a.mp4", "b.mp4"), child_fn=None,
+                  process_fn=None):
+        from videosub.services import asr, llm
+
+        child = mock.Mock(side_effect=child_fn)
+        process = mock.Mock(side_effect=process_fn)
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(main.db_file, "prepare"))
+            stack.enter_context(mock.patch.object(main.modelhub, "require_roles"))
+            stack.enter_context(mock.patch.object(main.modelhub, "apply"))
+            stack.enter_context(mock.patch.object(main.pipelines, "plan_for",
+                return_value=(None, ["hy_mt", "qwen3"], {"engine": "galtransl", "pct": 25})))
+            stack.enter_context(mock.patch.object(main, "translate_model",
+                return_value="/models/fake.gguf"))
+            stack.enter_context(mock.patch.object(models_db, "sync"))
+            stack.enter_context(mock.patch.object(main, "clean_engines", return_value=[]))
+            stack.enter_context(mock.patch.object(main, "translate_cfg",
+                side_effect=lambda cfg: {"engines": list(cfg["translate"]["engines"]),
+                                         "select": "cometkiwi"}))
+            stack.enter_context(mock.patch.object(main, "find_tool", return_value="ffmpeg"))
+            stack.enter_context(mock.patch.object(main, "find_ffprobe", return_value="ffprobe"))
+            stack.enter_context(mock.patch.object(main, "_optional_model", return_value=None))
+            stack.enter_context(mock.patch.object(main, "prepare_hf_env"))
+            stack.enter_context(mock.patch.object(main, "collect_targets",
+                return_value=([Path(p) for p in targets], 0)))
+            stack.enter_context(mock.patch.object(main, "_run_child", child))
+            stack.enter_context(mock.patch.object(main, "process", process))
+            stack.enter_context(mock.patch.object(memory_service, "open_memory",
+                return_value=self.mem))
+            stack.enter_context(mock.patch.object(asr, "default_backend", return_value="cpu"))
+            stack.enter_context(mock.patch.object(asr, "gpu_backend", return_value="cpu"))
+            stack.enter_context(mock.patch.object(llm, "release_llm"))
+            stack.enter_context(mock.patch("atexit.register"))
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            rc = main.run(opts)
+        return rc, child, process
+
+    def _push_written_rows(self, table, model_id, rows):
+        rev = f"P{len(self.fake.pushes)}"
+        key = "id" if table == "line" else "line_id"
+        return {"rev": rev, "results": [
+            {"id": row[key], "status": "written", "rev": rev} for row in rows]}
+
+    def test_parent_pushes_each_child_rows_and_reuses_final_selection(self):
+        self.fake.push_handler = self._push_written_rows
+        seen = []
+
+        def child_fn(src, opts, index, total, **kwargs):
+            seen.append(index)
+            self._child_rows(index)
+            return 0
+
+        rc, child, process = self._run_main(self._opts(), child_fn=child_fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [1, 2])
+        process.assert_not_called()
+        self.assertEqual(child.call_count, 2)
+        for call in child.call_args_list:
+            self.assertEqual(set(call.kwargs), {"engines", "polish"})
+            self.assertEqual(call.kwargs["engines"], ["hy_mt", "qwen3"])
+            self.assertEqual(call.kwargs["polish"], {"engine": "galtransl", "pct": 25})
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes], [
+            ("line", None), ("tr", self.hy_id),
+            ("line", None), ("tr", self.hy_id),
+        ])
+        self.assertEqual(sum(1 for row in self.fake.stats if row[0] == "model"), 1)
+        startup_prefix = [(t, m) for t, m, _rev in self.fake.stats[:6]]
+        self.assertEqual(startup_prefix, [
+            ("model", None), ("line", None), ("best", None),
+            ("tr", self.hy_id), ("tr", self.qwen_id), ("tr", self.gal_id),
+        ])
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+
+    def test_empty_queue_still_finishes_startup_line_rejections(self):
+        self.add_line("a", "！？")
+        self.add_tr("a", model_id=self.hy_id, text="本地译文", score=80.0)
+
+        def push(table, model_id, rows):
+            if table == "line":
+                return {"rev": None, "results": [
+                    {"id": "a", "status": "rejected",
+                     "reason": "invalid_source", "rev": None}]}
+            return self._push_written_rows(table, model_id, rows)
+
+        self.fake.push_handler = push
+        self.fake.stat_handler = lambda table, *_: (
+            "B1" if table == "best" and self.fake.pushes else None)
+        rc, child, process = self._run_main(self._opts(), targets=())
+        self.assertEqual(rc, 0)
+        child.assert_not_called()
+        process.assert_not_called()
+        for table in ("line", "tr", "best"):
+            key = "id" if table == "line" else "line_id"
+            self.assertEqual(self.mem.db.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE {key}='a'").fetchone()[0], 0, table)
+        self.assertIn("best", [pull[0] for pull in self.fake.pulls])
+
+    def test_each_video_pushes_then_pulls_best_before_rejected_scoring(self):
+        from videosub.pipelines import scoring
+
+        events = []
+
+        def child_fn(src, opts, index, total, **kwargs):
+            events.append(f"child-{index}")
+            if index == 2:
+                self.assertEqual(self.mem.db.execute(
+                    "SELECT score FROM tr WHERE line_id='child-line-1'").fetchone()[0], 80.0)
+            lid = self._child_rows(index)
+            if index == 1:
+                with self.mem.conn:
+                    self.mem.db.execute("UPDATE tr SET score=NULL WHERE line_id=?", (lid,))
+            return 0
+
+        def push(table, model_id, rows):
+            events.append("push-" + table)
+            if table == "tr" and rows[0]["score"] is None:
+                return {"rev": None, "results": [{"id": rows[0]["line_id"],
+                        "status": "rejected", "reason": "invalid_score", "rev": None}]}
+            return self._push_written_rows(table, model_id, rows)
+
+        def stat(table, model_id, local_rev):
+            if table == "best" and events:
+                events.append("best")
+            return None
+
+        def score(*args):
+            self.assertEqual(events[-1], "best")
+            events.append("score")
+            return [0.8]
+
+        self.fake.stat_handler = stat
+        self.fake.push_handler = push
+        with mock.patch.object(scoring, "prepare_hf_env"), \
+                mock.patch.object(scoring.adapters, "get", return_value=SimpleNamespace(score=score)):
+            rc, child, process = self._run_main(self._opts(), child_fn=child_fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["child-1", "push-line", "push-tr", "best", "score",
+                                  "child-2", "push-line", "push-tr", "best"])
+        self.assertEqual(self.mem.db.execute(
+            "SELECT score FROM best WHERE line_id='child-line-1'").fetchone()[0], 80.0)
+        self.assertEqual([r["line_id"] for r in self.mem.pending_trs(self.hy_id)], ["child-line-1"])
+
+    def test_single_video_also_uses_child_and_parent_pushes(self):
+        self.fake.push_handler = self._push_written_rows
+        seen = []
+
+        def child_fn(src, opts, index, total, **kwargs):
+            seen.append((Path(src).name, index, total, kwargs))
+            self._child_rows(index)
+            return 0
+
+        rc, child, process = self._run_main(
+            self._opts(), targets=("only.mp4",), child_fn=child_fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(child.call_count, 1)
+        process.assert_not_called()
+        self.assertEqual(seen, [("only.mp4", 1, 1, {
+            "engines": ["hy_mt", "qwen3"],
+            "polish": {"engine": "galtransl", "pct": 25}})])
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes], [
+            ("line", None), ("tr", self.hy_id),
+        ])
+
+    def test_nonzero_child_still_pushes_and_finishes_then_returns_nonzero(self):
+        self.fake.push_handler = self._push_written_rows
+
+        def child_fn(src, opts, index, total, **kwargs):
+            self._child_rows(index)
+            return 2
+
+        with mock.patch.object(sync_remote, "finish", wraps=sync_remote.finish) as finish:
+            rc, child, process = self._run_main(
+                self._opts(), targets=("bad.mp4",), child_fn=child_fn)
+        self.assertEqual(rc, 2)
+        self.assertEqual(child.call_count, 1)
+        process.assert_not_called()
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes], [
+            ("line", None), ("tr", self.hy_id),
+        ])
+        finish.assert_called_once()
+        self.assertGreaterEqual(
+            sum(1 for table, _model, _rev in self.fake.stats if table == "best"), 2)
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+
+    def test_parent_pushes_all_final_models_then_repairs_conflict(self):
+        lid_holder = {}
+
+        def child_fn(src, opts, index, total, **kwargs):
+            lid = self._child_rows(index)
+            self.add_tr(lid, model_id=self.qwen_id, engine="qwen3",
+                        text="qwen 译文", score=80.0, updated=3.0)
+            self.add_tr(lid, model_id=self.gal_id, engine="galtransl",
+                        text="polish 译文", score=70.0, updated=4.0)
+            lid_holder["lid"] = lid
+            return 0
+
+        def push_handler(table, model_id, rows):
+            if table == "tr" and model_id == self.hy_id:
+                return {"rev": "S1", "results": [
+                    {"id": row["line_id"], "status": "conflict", "rev": "S1"}
+                    for row in rows]}
+            return self._push_written_rows(table, model_id, rows)
+
+        expected_pushes = [("line", None), ("tr", self.hy_id),
+                           ("tr", self.qwen_id), ("tr", self.gal_id)]
+
+        def pull_handler(table, model_id, rev, cursor):
+            self.assertEqual((table, model_id, rev), ("tr", self.hy_id, "S1"))
+            self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes],
+                             expected_pushes)
+            return {"rows": [{
+                "line_id": lid_holder["lid"], "model_id": self.hy_id,
+                "engine": "hy_mt", "text": "云端胜出", "score": 99.0,
+                "created_at": 1.0, "updated_at": 30.0,
+            }], "cursor": None, "nextRev": None}
+
+        self.fake.push_handler = push_handler
+        self.fake.pull_handler = pull_handler
+        rc, child, process = self._run_main(
+            self._opts(), targets=("only.mp4",), child_fn=child_fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes],
+                         expected_pushes)
+        self.assertEqual(self.fake.pulls, [("tr", self.hy_id, "S1", None)])
+        self.assertEqual(self.mem.sync_conflicts, {})
+        self.assertEqual(tuple(self.tr_row(lid_holder["lid"], self.hy_id)),
+                         ("云端胜出", 99.0, "S1"))
+
+    def test_push_failure_stops_later_push_and_next_child_cannot_push(self):
+        def push_handler(table, model_id, rows):
+            if table == "tr":
+                raise remote.RemoteError("tr push failed")
+            return self._push_written_rows(table, model_id, rows)
+
+        self.fake.push_handler = push_handler
+
+        def child_fn(src, opts, index, total, **kwargs):
+            self._child_rows(index)
+            return 0
+
+        rc, child, process = self._run_main(self._opts(), child_fn=child_fn)
+        self.assertEqual(rc, 0)
+        self.assertEqual(child.call_count, 2)
+        for call in child.call_args_list:
+            self.assertEqual(set(call.kwargs), {"engines", "polish"})
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes], [
+            ("line", None), ("tr", self.hy_id),
+        ])
+        self.assertEqual(len(self.fake.stats), 6)
+        self.assertFalse(self.mem.transport_ok)
+        self.assertTrue(self.mem.push_failed)
+        self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 2)
+        process.assert_not_called()
+
+    def test_child_process_only_reads_writes_local_memory(self):
+        observed = []
+
+        def process_fn(src, ctx, opts):
+            observed.append(("sync_ready" in ctx, self.mem.transport_ok,
+                             sync_remote.push_lines(self.mem)))
+            return True
+
+        self.mem.transport_ok = True
+        self.mem.tr_written = True
+        opts = self._opts(child=True)
+        rc, child, process = self._run_main(
+            opts, targets=("a.mp4",), process_fn=process_fn)
+        self.assertEqual(rc, 0)
+        child.assert_not_called()
+        process.assert_called_once()
+        self.assertEqual(observed, [(False, False, 0)])
+        self.assertFalse(self.mem.transport_ok)
+        self.assertFalse(self.mem.tr_written)
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pushes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

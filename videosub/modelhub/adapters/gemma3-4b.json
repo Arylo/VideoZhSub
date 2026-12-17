@@ -1,6 +1,6 @@
 {
   "name": "gemma3_4b",
-  "id": "gemma3-4b",
+  "id": "01M9YH80XZCXY5EX2T6VRMKKJ3",
   "label": "Gemma3-4B",
   "roles": [
     "translate",
@@ -19,5 +19,5 @@
   "pattern": [
     "gemma-3-4b-it-*.gguf"
   ],
-  "note": "4B 通用模型：既能翻译也能清洗；TranslateGemma 缺文件时也用它顶替"
+  "note": "4B 通用模型：既能翻译也能清洗"
 }

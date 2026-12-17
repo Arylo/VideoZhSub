@@ -1,0 +1,165 @@
+"""远端同步的 HTTP 传输层（不碰本地库，时机和合并策略在 pipelines）。
+
+只访问三个需要鉴权的接口：``/sync/stat``、``/sync/pull``、``/sync/push``。
+一次请求只属于一条流：``table`` 为 line/best/model/tr；tr 必带 modelId。
+每个成功响应都是 ``{"status": 200, "message": "ok", "data": {...}}``。
+同一条 HTTP 调用最多尝试 3 次（首次 + 2 次重试），120 秒内没有任何响应才超时。
+4xx 是请求/鉴权问题，不盲目重试；5xx、超时、断网、响应体截断、坏 JSON 才重试。
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import math
+import numbers
+import socket
+import urllib.error
+import urllib.request
+
+from ..utils import env
+
+CHUNK = 1000
+TIMEOUT = 120.0
+_ATTEMPTS = 3
+
+
+class RemoteError(RuntimeError):
+    """一次同步请求在允许的尝试内没有得到可用响应。"""
+
+
+def enabled() -> bool:
+    """两个变量都非空才启用；同步是可选行为。"""
+    return bool(env.get("ZHSUB_SYNC_URL") and env.get("ZHSUB_SYNC_TOKEN"))
+
+
+def _stream(table: str, model_id: str | None) -> dict:
+    if table == "tr":
+        if not isinstance(model_id, str) or not model_id:
+            raise ValueError("tr 请求必须带 modelId")
+        return {"table": "tr", "modelId": model_id}
+    if table not in ("line", "best", "model"):
+        raise ValueError(f"未知同步表: {table}")
+    if model_id is not None:
+        raise ValueError(f"{table} 请求不能带 modelId")
+    return {"table": table}
+
+
+def _post(path: str, payload: dict) -> dict:
+    url = (env.get("ZHSUB_SYNC_URL") or "").rstrip("/") + path
+    token = env.get("ZHSUB_SYNC_TOKEN") or ""
+    body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    last = "no response"
+    for _attempt in range(_ATTEMPTS):
+        req = urllib.request.Request(  # noqa: S310 - URL 来自本机 .env
+            url, data=body, method="POST",
+            headers={"content-type": "application/json",
+                     "authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
+                raw = resp.read()
+            value = json.loads(raw.decode("utf-8"))
+            if not isinstance(value, dict):
+                raise ValueError("响应不是 JSON 对象")
+            if value.get("status") != 200 or value.get("message") != "ok":
+                raise ValueError("响应信封不是成功状态")
+            data = value.get("data")
+            if not isinstance(data, dict):
+                raise ValueError("响应 data 不是 JSON 对象")
+            return data
+        except urllib.error.HTTPError as exc:
+            last = f"HTTP {exc.code}"
+            if 400 <= exc.code < 500:
+                raise RemoteError(f"{path}: {last}") from exc
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError,
+                socket.timeout, OSError, UnicodeDecodeError, ValueError) as exc:
+            last = f"{type(exc).__name__}: {exc}"
+    raise RemoteError(f"{path}: {last}（已尝试 {_ATTEMPTS} 次）")
+
+
+def _wire_score(value):
+    """JSON 容不下 NaN/Infinity：这类数值分数发成 null，让云端逐条 invalid_score。"""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return value
+    try:
+        return value if math.isfinite(float(value)) else None
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
+def _text(value, where: str) -> str:
+    if not isinstance(value, str):
+        raise RemoteError(f"{where} 应为字符串")
+    return value
+
+
+def stat(table: str, model_id: str | None = None, local_rev: str | None = None) -> str | None:
+    """返回 localRev 之后的下一条 rev；没有则为 None。"""
+    payload = _stream(table, model_id)
+    if local_rev is not None:
+        payload["localRev"] = local_rev
+    data = _post("/sync/stat", payload)
+    value = data.get("nextRev")
+    if value is None:
+        return None
+    return _text(value, "nextRev")
+
+
+def pull(table: str, model_id: str | None, rev: str, cursor: str | None = None) -> dict:
+    """拉目标 rev 的一页（≤1000 行）；只有最后才返回 nextRev。"""
+    if not isinstance(rev, str) or not rev:
+        raise ValueError("pull 需要 rev")
+    payload = _stream(table, model_id)
+    payload["rev"] = rev
+    if cursor is not None:
+        payload["cursor"] = cursor
+    data = _post("/sync/pull", payload)
+    rows, nxt, next_rev = data.get("rows"), data.get("cursor"), data.get("nextRev")
+    if not isinstance(rows, list) or len(rows) > CHUNK:
+        raise RemoteError("pull.rows 应为不超过 1000 行的数组")
+    if any(not isinstance(row, dict) for row in rows):
+        raise RemoteError("pull.rows 的元素应为对象")
+    if nxt is not None and not isinstance(nxt, str):
+        raise RemoteError("pull.cursor 应为字符串或 null")
+    if next_rev is not None and not isinstance(next_rev, str):
+        raise RemoteError("pull.nextRev 应为字符串或 null")
+    if nxt is not None and next_rev is not None:
+        raise RemoteError("pull 还有下一页时不应给 nextRev")
+    return {"rows": rows, "cursor": nxt, "nextRev": next_rev}
+
+
+def push(table: str, model_id: str | None, rows: list[dict]) -> dict:
+    """推一个流的一批（≤1000 行）；返回顶层 rev 和与输入等长、同序的 results。"""
+    if table not in ("line", "tr"):
+        raise ValueError("只有 line/tr 可以 push")
+    if not isinstance(rows, list) or len(rows) > CHUNK:
+        raise ValueError("push 一批最多 1000 行")
+    payload = _stream(table, model_id)
+    if table == "tr":
+        payload["rows"] = [{**row, "score": _wire_score(row.get("score"))} for row in rows]
+    else:
+        payload["rows"] = rows
+    data = _post("/sync/push", payload)
+    results = data.get("results")
+    if not isinstance(results, list) or len(results) != len(rows):
+        raise RemoteError("push.results 应与提交的 rows 等长")
+    for i, item in enumerate(results):
+        if not isinstance(item, dict):
+            raise RemoteError(f"push.results[{i}] 应为对象")
+        if not isinstance(item.get("id"), str) or not item["id"]:
+            raise RemoteError(f"push.results[{i}].id 不合法")
+        if item.get("status") == "rejected":
+            reasons = (("invalid_score", "invalid_translation") if table == "tr"
+                       else ("invalid_source", "invalid_language"))
+            if (item.get("reason") not in reasons
+                    or "rev" not in item or item["rev"] is not None):
+                raise RemoteError(f"push.results[{i}] 的拒绝回执不合法")
+            continue
+        if item.get("status") not in ("written", "unchanged", "conflict"):
+            raise RemoteError(f"push.results[{i}].status 不合法")
+        if not isinstance(item.get("rev"), str) or not item["rev"]:
+            raise RemoteError(f"push.results[{i}].rev 不合法")
+    top = data.get("rev")
+    if top is not None and not isinstance(top, str):
+        raise RemoteError("push.rev 应为字符串或 null")
+    return {"rev": top, "results": results}

@@ -1,4 +1,4 @@
-"""小工具：日志、时间格式、表格、进程锁、找 ffmpeg。"""
+"""小工具：日志、时间格式、表格、找 ffmpeg。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import sys
-import time
 from pathlib import Path
 
 from . import env
@@ -86,6 +85,8 @@ def _first_existing(*candidates: str | None) -> str | None:
             continue
         try:
             p = Path(env.expand(cand))
+            if env.IS_WINDOWS and not p.suffix and not p.is_file():
+                p = p.with_suffix(".exe")
             if p.is_file() and (env.IS_WINDOWS or os.access(p, os.X_OK)):
                 return str(p)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -186,87 +187,6 @@ def _render_table(headers: list[str], rows: list[list[str]],
     out.append(line("└", "┴", "┘"))
     return out
 
-
-_HELD_LOCKS: set[Path] = set()
-
-
-def _pid_alive(pid: int) -> bool:
-    """锁里记的 PID 还在不在（崩掉的进程不能一直占着锁）。"""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return True
-            return code.value == STILL_ACTIVE
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-
-
-def _lock_is_stale(lock: Path) -> bool:
-    """锁要不要回收：进程已死 / 文件写不出来 / 超过 6 小时。"""
-    try:
-        raw = lock.read_text(encoding="utf-8", errors="replace").strip()
-        pid = int(raw) if raw.isdigit() else 0
-        age = time.time() - lock.stat().st_mtime
-    except OSError:
-        return False
-    if pid and not _pid_alive(pid):
-        return True
-    if not pid and age > 300:                   # 没写进 PID 且放了一会儿，当作死锁
-        return True
-    return age > 6 * 3600
-
-
-def _acquire_work_lock(work: Path) -> bool:
-    """同一个视频别被两个进程同时处理（会把缓存/字幕写乱）。"""
-    lock = work / ".run.lock"
-    for _ in range(3):
-        try:
-            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            with os.fdopen(fd, "w") as fh:
-                fh.write(str(os.getpid()))
-            _HELD_LOCKS.add(work)
-            return True
-        except FileExistsError:
-            if not _lock_is_stale(lock):
-                return False
-            try:
-                lock.unlink()
-            except OSError:
-                return False
-        except OSError:
-            return True
-    return False
-
-
-def _release_work_lock(work: Path) -> None:
-    _HELD_LOCKS.discard(work)
-    try:
-        (work / ".run.lock").unlink()
-    except OSError:
-        pass
-
-
-def _release_all_locks() -> None:
-    for path in list(_HELD_LOCKS):
-        _release_work_lock(path)
 
 
 def prepare_hf_env(cfg: dict) -> None:

@@ -18,3 +18,5 @@ zhconv
 huggingface_hub
 # .env（本机路径/开关）；装了它 .env 才能用 ${VAR} 插值，没装也能跑（内置极简解析）
 python-dotenv
+# 本地同步的跨平台文件锁（Windows 没有 fcntl）；同线程可重入由 sync_remote 自己维护
+filelock>=3.20

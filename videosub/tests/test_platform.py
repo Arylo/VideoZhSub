@@ -136,6 +136,52 @@ class EnvExpansion(unittest.TestCase):
             self.assertEqual(env.expand("%ZHSUB_TEST%/models"),
                              env.expand("${ZHSUB_TEST}/models"))
 
+    def test_home_is_absolutized(self):
+        with mock.patch.dict(env.os.environ, {"ZHSUB_HOME": "relative-home"}, clear=True):
+            env.apply_defaults()
+            self.assertEqual(env.os.environ["ZHSUB_HOME"],
+                             env.os.path.abspath("relative-home"))
+
+
+class PathAnchoring(unittest.TestCase):
+    def test_collect_targets_resolves_relative_input(self):
+        from videosub.pipelines import main
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            (Path(tmp) / "a.mp4").write_bytes(b"")
+            queue, skipped = main.collect_targets(["a.mp4"])
+            self.assertEqual(queue, [Path(tmp).resolve() / "a.mp4"])
+            self.assertEqual(skipped, 0)
+
+    def test_burn_uses_absolute_paths_with_ass_workdir(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            root = Path(tmp).resolve()
+            (root / "work").mkdir()
+            calls: list[tuple[list[str], str]] = []
+
+            def fake_run(cmd, cwd, *args, **kwargs):
+                calls.append((cmd, cwd))
+                Path(cmd[-1]).write_bytes(b"video")
+                return subprocess.CompletedProcess(cmd, 0, "")
+
+            with (mock.patch.object(env, "IS_MACOS", False),
+                  mock.patch.object(media, "run_with_progress", side_effect=fake_run)):
+                media.burn("ffmpeg", Path("src.mp4"), str(Path("work") / "a.ass"),
+                           Path("out.mp4"), {"duration": 1, "audio_codec": "aac"},
+                           {"video": {"encoder": "libx264"}})
+        self.assertEqual(len(calls), 1)
+        cmd, cwd = calls[0]
+        self.assertEqual(cwd, str(root / "work"))
+        self.assertEqual(cmd[cmd.index("-i") + 1], str(root / "src.mp4"))
+        self.assertEqual(cmd[-1], str(root / "out.mp4"))
+
+    def test_first_existing_tries_exe_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "ffmpeg.exe"
+            exe.write_text("", encoding="utf-8")
+            with (mock.patch.object(env, "IS_WINDOWS", True),
+                  mock.patch.object(env, "expand", side_effect=str)):
+                self.assertEqual(util._first_existing(str(Path(tmp) / "ffmpeg")), str(exe))
+
 
 @unittest.skipUnless(FFMPEG and sys.platform == "darwin", "needs macOS ffmpeg + libass")
 class AssFilterEscaping(unittest.TestCase):

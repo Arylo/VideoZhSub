@@ -66,8 +66,9 @@ def candidates(name: str, folder: Path | None = None) -> list[Path]:
     return sorted(found, key=rank)
 
 
-def _check_dir(path: Path, markers: tuple[str, ...]) -> bool:
-    return any(any(path.glob(m)) for m in markers)
+def check_dir(path: Path, markers: tuple[str, ...]) -> bool:
+    """目录至少匹配一个模型标记模式时可识别。"""
+    return path.is_dir() and any(any(path.glob(m)) for m in markers)
 
 
 def resolve(name: str, override: str | None = None, folder: Path | None = None) -> Path | None:
@@ -89,7 +90,7 @@ def resolve(name: str, override: str | None = None, folder: Path | None = None) 
     if meta["kind"] == "dir":
         root = folder or models_dir()
         for cand in [root / meta["files"][0], *candidates(key, folder)]:
-            if cand.is_dir() and _check_dir(cand, tuple(meta.get("markers", ()))):
+            if check_dir(cand, tuple(meta.get("markers", ()))):
                 return cand
         return None
 

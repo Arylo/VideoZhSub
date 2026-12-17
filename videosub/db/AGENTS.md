@@ -45,4 +45,5 @@
   以后算法改了，老迁移也要能照原样跑完。要映射「当前代码里的值」同理：
   `0003_import_legacy.py` 就把适配器的 id 冻结为字典，不 import `modelhub`
 - 动老数据先 `ALTER TABLE … RENAME TO _old_xxx` 留底，搬完再删；中途出错重跑也能接上
+- 当前版本的迁移如果留下 `_old_*` 备份表，只在下一次 X 或 Y 位递增的版本清理（Z 位补丁版继续保留）；到对应的 `docs/plan/vX.Y.Z.md` 版本计划中记录清理约定
 - 新增列要考虑老行：`NOT NULL` 一律带 `DEFAULT`

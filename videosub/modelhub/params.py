@@ -1,7 +1,7 @@
 """运行时参数：某个引擎用哪个文件、多少层上 GPU、prompt / options 是什么。
 
 数据来源只有三处：
-    adapters/*.json   静态信息（label / roles / aliases / options / prompt / fallback）
+    adapters/*.json   静态信息（label / roles / aliases / options / prompt）
     models_db         本机有没有、能不能用
     运行时 cfg        由 modelhub.apply() 写进去的路径与引擎列表（纯内存，不来自文件）
 
@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from ..utils import env
@@ -72,32 +71,12 @@ def resolve_model_file(spec: str | None) -> str | None:
     return str(p) if p.is_file() else None
 
 
-def translate_model_for(cfg: dict, name: str,
-                        log_missing: bool = True) -> tuple[str | None, str]:
-    """(路径, 真正用上的模型名)：临时顶替时，干活的是顶替那个模型，别再记原引擎的。"""
-    found = resolve_model_file(engine_model(cfg, name))
-    if found:
-        return found, engine_name(name)
-    alt = catalog.fallback(name)
-    if not alt:
-        return None, engine_name(name)
-    path = resolve.resolve(alt)
-    if path:
-        if log_missing:
-            log(f"  [{engine_label(name)}] 未找到对应 GGUF，临时用 "
-                f"{os.path.basename(str(path))} 顶替")
-        return str(path), engine_name(alt)
-    return None, engine_name(name)
+def translate_model(cfg: dict, name: str) -> str | None:
+    """翻译引擎自己解析到的模型文件；没选它或文件不存在就返回 None。
 
-
-def translate_model(cfg: dict, name: str, log_missing: bool = True) -> str | None:
-    """翻译引擎实际用哪个 GGUF。
-
-    缺文件时用适配器 json 里 `fallback` 指定的模型顶替（`translategemma` → `gemma3_4b`），
-    不会把整条翻译路断掉；其余引擎缺文件就返回 None（调用方跳过）。
-    要同时知道「顶替成了谁」用 `translate_model_for()`。
+    不借用别的模型文件：候选必须由本机实际存在、且被选中的引擎决定。
     """
-    return translate_model_for(cfg, name, log_missing)[0]
+    return resolve_model_file(engine_model(cfg, name))
 
 
 # ── 每引擎参数 ───────────────────────────────────────────────────────────────
@@ -156,8 +135,7 @@ def engine_cfg(cfg: dict, name: str, keys: tuple[str, ...],
 def clean_engines(cfg: dict) -> list[str]:
     """参与清洗融合的引擎（顺序 = 融合顺序）。
 
-    首选 `modelhub.apply()` 算好的 `llm.clean_models` 键（已按文件去重：
-    gemma3_4b 与「TranslateGemma 顶替位」是同一个 gguf，不会洗两遍）；
+    首选 `modelhub.apply()` 算好的 `llm.clean_models` 键（同一路径的模型只留排在前的一路）；
     还没 apply 时退回「模型表 role 含 clean ∩ 当前翻译引擎」。
     """
     ccfg = cfg.get("llm", {}) or {}

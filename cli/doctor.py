@@ -3,7 +3,8 @@
     python cli/doctor.py            # 体检；有缺的退出码 1
     python cli/doctor.py --db x.db  # 迁移那一节查指定库
 
-只读：不改库、不建库、不下载、不加载模型（角色检查只看文件在不在）。
+数据库检查使用只读连接，角色检查只解析模型文件。
+目录权限检查会创建缺失的数据目录，并写入自动清理的临时文件。
 主管线启动时只硬性检查「迁移 + 六类模型」，这个命令把 ffmpeg / 目录权限也一起看了，
 出问题先跑它，比看主流程的报错快。
 """
@@ -11,6 +12,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -41,9 +43,9 @@ def check_home() -> bool:
     home = env.data_dir()
     try:
         home.mkdir(parents=True, exist_ok=True)
-        probe = home / ".doctor"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.TemporaryFile(dir=home, prefix=".doctor-") as probe:
+            probe.write(b"ok")
+            probe.flush()
     except OSError as exc:
         print(f"  {_mark(False)} 数据目录 {home}（{exc.strerror or exc}）")
         return False

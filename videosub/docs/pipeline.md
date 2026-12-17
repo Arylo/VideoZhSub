@@ -1,6 +1,6 @@
 # 流水线详解
 
-> [← 返回 README](../README.md) · [引擎、速度与评分](engines.md) · [翻译记忆库与统计](memory.md)
+> [← 返回 README](../../README.md) · [不同流程的流程图](flows.md) · [本地架构](architecture.md) · [引擎、速度与评分](engines.md) · [翻译记忆库与统计](memory.md)
 
 ## 流水线
 

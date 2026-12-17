@@ -146,7 +146,7 @@ class GGUFProtocol:
 class ManualAdapter(Adapter):
     """json 里有 repo + files 就能自动下；连来源都没写的只能手动放。"""
 
-    def fetch(self, log=print, dry_run: bool = False) -> bool:
+    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
         repo, files = self.meta.get("repo"), self.meta.get("files") or []
         if repo and files:
             as_dir = self.meta.get("kind") == "dir"
@@ -155,8 +155,8 @@ class ManualAdapter(Adapter):
                 log(f"[plan] {self.label}: "
                     + (f"下载 {repo} -> {files[0]}" if as_dir else f"下载 {repo}/{remote}"))
                 return True
-            return (download.hf_snapshot(self.meta, log=log) if as_dir
-                    else download.hf_file(self.meta, log=log))
+            return (download.hf_snapshot(self.meta, log=log, force=force) if as_dir
+                    else download.hf_file(self.meta, log=log, force=force))
         dest = resolve.models_dir() / files[0] if files else resolve.models_dir()
         where = f"（来源 {repo}）" if repo else ""
         log(f"[manual] {self.label}: 需手动放到 {dest}{where}")
@@ -170,13 +170,13 @@ class ManualAdapter(Adapter):
 class GGUFAdapter(Adapter):
     """llama.cpp 那类：一个 .gguf 文件，翻译/清洗用。"""
 
-    def fetch(self, log=print, dry_run: bool = False) -> bool:
+    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
         if dry_run:
             log(f"[plan] {self.label}: 下载 {self.meta['repo']}/{self.meta['files'][0]}")
             return True
         if self.meta.get("kind") == "dir":
-            return download.hf_snapshot(self.meta, log=log)
-        return download.hf_file(self.meta, log=log)
+            return download.hf_snapshot(self.meta, log=log, force=force)
+        return download.hf_file(self.meta, log=log, force=force)
 
     def load(self, cfg: dict, **kw) -> Any:
         """返回一个 llama.cpp 会话（services.llm.LocalLLM 的包装结果）。"""

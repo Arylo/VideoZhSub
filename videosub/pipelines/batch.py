@@ -7,10 +7,8 @@ from __future__ import annotations
 
 from videosub.modelhub import adapters
 
-from .base import Pipeline
 
-
-class BatchPipeline(Pipeline):
+class BatchPipeline:
     key = "batch"
     resident = False
     describe = "CometKiwi 不常驻：全部翻完再统一评分入库"

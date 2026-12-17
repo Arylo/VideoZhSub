@@ -3,9 +3,10 @@
 Hy-MT3 也走这里：官方已发 GGUF，按普通 GGUF 模型下载（不需要本机转换/量化）。
 
 用法：
-    python cli/fetch_models.py                 # 所有启用的翻译引擎
+    python cli/fetch_models.py                 # 所有启用的翻译引擎（已有的跳过）
     python cli/fetch_models.py hy_mt galtransl # 只下这几个
     python cli/fetch_models.py --all --dry-run  # 只打印计划
+    python cli/fetch_models.py hy_mt --force    # 重新下载并覆盖
     python -m videosub.modelhub list             # 看支持哪些模型 / 现在解析到哪个文件
 """
 
@@ -43,8 +44,14 @@ def main() -> int:
             print(f"[错误] 没有这些角色: {', '.join(bad)}"
                   f"（可选: {', '.join(known)}）", file=sys.stderr)
             return 2
-        # 一个角色可能有多个模型（翻译就有一堆），全给 fetch 去挑
-        names = [n for r in roles for n in modelhub.role_status().get(r, [])]
+        # 一个角色可能有多个模型（翻译就有一堆），全给 fetch 去挑。
+        # 这里看的是已启用的适配器，不是本机是否已有文件；缺文件正是要下载的理由。
+        by_role = {r: catalog.by_role(r) for r in roles}
+        empty = list(dict.fromkeys(r for r in roles if not by_role[r]))
+        if empty:
+            print(f"[错误] 这些角色没有启用的模型: {', '.join(empty)}", file=sys.stderr)
+            return 2
+        names = [n for r in roles for n in by_role[r]]
     elif args.all or not names:
         names = catalog.translate_engines()
     unknown = [n for n in names if catalog.canonical(n) is None]
@@ -52,12 +59,7 @@ def main() -> int:
         print(f"[错误] catalog 里没有: {', '.join(unknown)}", file=sys.stderr)
         return 2
     names = list(dict.fromkeys(names))
-    if args.missing:
-        names = [n for n in names if resolve.resolve(n) is None]
-        if not names:
-            print("本机都齐了，不用下。")
-            return 0
-    return 1 if fetch.fetch(names, dry_run=args.dry_run) else 0
+    return 1 if fetch.fetch(names, dry_run=args.dry_run, force=args.force) else 0
 
 
 if __name__ == "__main__":
