@@ -9,4 +9,4 @@
     （入口与命令行参数在仓库根的 cli/：cli/zhsub.py + cli/zhsub.args.py）
 """
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
