@@ -1,0 +1,29 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "tasks": {
+    "lint": {},
+    "devops#lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/videosub/migrations/**",
+        "$TURBO_ROOT$/videosub-cf/migrations/**"
+      ]
+    },
+    "typecheck": {},
+    "test": {},
+    "devops#test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/videosub/migrations/**",
+        "$TURBO_ROOT$/videosub-cf/migrations/**"
+      ]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "fix": {
+      "cache": false
+    }
+  }
+}

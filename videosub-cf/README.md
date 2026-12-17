@@ -1,0 +1,198 @@
+# videosub-cf
+
+VideoZhSub 翻译记忆的远端同步服务：Hono + Cloudflare Workers，数据在 D1，鉴权 token 只在 KV。
+只提供 JSON API（`/health` 与 `/sync/*`），没有页面、静态资源或业务数据缓存。
+
+协议只有这一份；客户端怎么用账本、主流程何时同步，见
+[`videosub/docs/sync.md`](../videosub/docs/sync.md)。
+
+架构与数据：[云端架构](docs/architecture.md) · [数据库结构](docs/database.md) ·
+[项目总架构](../docs/architecture.md) · [总流程图](../docs/workflow.md)。
+
+## 首次部署
+
+需要 Node.js 22.12+。在 `videosub-cf/` 下执行：
+
+1. `npm ci`
+2. `npx wrangler d1 create videosub`，把返回的 `database_id` 填进 `wrangler.toml` 的 `DB` 绑定。
+3. `npx wrangler kv namespace create KV`，把返回的 `id` 填进 `wrangler.toml` 的 `KV` 绑定。
+4. `npx wrangler d1 migrations apply videosub --remote`，依次建表并写入初始模型目录（见下）。
+5. `npx wrangler kv key put --binding KV token "<secret>" --remote`，用实际密钥替换 `<secret>`。
+6. `npm run deploy`。
+
+`wrangler.toml` 里的 `REPLACE_WITH_*` 只是占位，部署前必须替换；不要把真实 token 写进仓库。
+KV 的 `token` 值可以用逗号或换行分隔多个 token，便于轮换；轮换只改 KV，不用重新部署。
+
+本地检查：`npm test`（Vitest 跑在 workerd 里，D1/KV 是真实的 Miniflare 绑定）、
+`npm run lint`、`npx wrangler d1 migrations apply videosub --local`。
+
+## 数据与流
+
+表结构一表一文件在 `src/db/schema/`：`line`、`tr`、`best`、`model`、`rev`。
+`model` 以适配器声明的 26 位 ULID `id` 为主键、`name` 唯一。`migrations/` 中的 SQL 由
+`wrangler d1 migrations apply` 应用；需要变更结构或初始模型目录时追加新迁移，不改已执行的迁移。
+
+- `line`：`id` 是客户端现有的 `md5(源语种|目标语种|规范化原文)`；同一 id 的 `src_text` /
+  `src_lang` / `tgt_lang` 不可变，`created_at` 只是创建时间元数据（重复推送不覆盖已有值）。
+- `tr`：主键 `(line_id, model_id)`；`engine` 只是普通字段。删除不同步，本地旧数据不会被远端删除。
+- `best`：服务端在每次接受 `tr` 后重新择优得到，客户端不写。
+- `model`：主键 `id`（适配器声明的 26 位 ULID，非空）、`name` 唯一；服务端维护目录，客户端只拉不推。部署种子已经带有一个 `model` rev。
+- `rev`：`(id INTEGER PRIMARY KEY AUTOINCREMENT, rev TEXT NOT NULL UNIQUE, source TEXT NOT NULL, created_at INTEGER NOT NULL)`。
+  `id` 只负责同流内的先后；`rev` 是给客户端的 ULID 标识，顺序不能按 ULID 字符串比较。表只记编号元数据，不保存历史行内容。
+
+流名（`source`）是 `line`、`best`、`model`、`tr:<modelId>`。`line` / `best` / `model` 各一条流；
+每个模型一条 `tr` 流。`tr` 的所有接口都必须带顶层 `modelId`，其它表不能带。
+
+每次推送里**实际发生写入**的行共用一个新分配的 ULID；请求最多 1000 行，所以一个 rev 最多覆盖这一批写入行。没有实际写入（全部 `unchanged`/`conflict`/`rejected` 或空批）就不发新 rev。`pull` 只返回**当前仍指向该 rev** 的行；已被新 rev 覆盖的行不出现在旧 rev 里，旧 rev 可以返回空 `rows`。因此不保存历史版本，也不需要回放旧内容。
+
+`tr` 合并规则（拉取应用和有效推送裁决共用）：`score` 高的胜出，历史 `NULL` 低于任何有分数的版本；同分比业务字段 `updated_at`，严格较新的胜；还相同则内容完全一致为 `unchanged`，否则保留服务端现有行。新推送的 `tr` 译文须至少含一个 Unicode 文字或数字（Letter / Number，`\p{L}` / `\p{N}`）；文字包括汉字、日文假名及各语种字母，不限英文。空串、纯空白、全标点、符号或表情逐行拒绝（`invalid_translation`），数字有效，不修改原文。译文有效后，只有有限数值且位于 `[0, 100]`（含端点，`0` 有效）的 `score` 才有效；缺失、`null`、非数值、`NaN`/`Infinity` 等非有限数和越界值都只拒绝该行（`invalid_score`），不参与合并，有效行照常处理；历史 `NULL` 行仍可拉取。`line` 同 id 但 `src_text` / `src_lang` / `tgt_lang` 不同是 `400`，整批不改写；只有 `created_at` 不同按 `unchanged` 处理并保留服务端原值。`best` 来自入口已校验通过的有效译文；无效译文不落入 `tr`，也不触发 best 重算。重算只从 `score` 有限且位于 `[0, 100]` 的 `tr` 中择优：最高 `score`，同分取 `updated_at` 较新，仍相同保留当前 best；还没有 best 时按确定的 `model_id` 顺序。只有最佳行实际变化才更新该 best 的 rev；同一批 tr 引起的全部 best 变化共用一个新 `best` rev，不变就不发 rev。
+
+## API
+
+所有 JSON 响应使用同一个信封：
+
+```json
+{ "status": 200, "message": "ok", "data": {} }
+```
+
+成功时 HTTP 状态码和 `status` 都是 `200`，`message` 是 `"ok"`，业务字段放在 `data` 中。
+失败时 `status` 与 HTTP 状态码一致，`message` 说明原因，`data` 是 `null`。
+
+统一以 `Authorization: Bearer <token>` 鉴权；`GET /health` 是唯一不需要鉴权的接口，成功时 `data` 是 `null`。
+缺失或空鉴权头、格式合法但无效的 token 返回 `401 {"status":401,"message":"unauthorized","data":null}`；
+鉴权头格式错误（如非 Bearer、缺少 token 或含非法字符）返回 `400 {"status":400,"message":"unauthorized","data":null}`；
+不存在的路由返回 `404 {"status":404,"message":"not_found","data":null}`。
+`/sync/*` 用 `Content-Type: application/json`，请求体必须是 JSON 对象；校验失败返回
+`400 {"status":400,"message":"<具体原因>","data":null}`。`tr` 推送中的无效译文字符串及无效 `score` 是例外：按下述规则逐行拒绝，不整批 `400`；非字符串 `text` 仍属畸形字段。顶层 `table` 为 `line|tr|best|model` 之一。
+业务行的 `created_at` / `updated_at` 是 Unix 秒，可为小数；`rev.created_at` 是服务端记录编号创建时间的 Unix 整数毫秒。行字段用 snake_case。
+
+### `POST /sync/stat`
+
+```json
+{"table":"line","localRev":null}
+{"table":"tr","modelId":"01M9YH80Y1A0S9ZPD3YYDS84NQ","localRev":"01..."}
+```
+
+只返回该流在 `localRev` 之后的**第一条**编号：
+
+```json
+{ "status": 200, "message": "ok", "data": { "nextRev": "01..." } }
+```
+
+没有下一条时 `data` 是 `{"nextRev":null}`。不返回最新编号、数量、落后条数或时间。
+`localRev` 可以省略或为 `null`，表示从这条流的开头找；给了就必须是该流合法的已有 rev，否则 `400`。
+它只说明“下一条”，不能替代客户端 `pull` 后发现某条编号本地已经完整拥有而继续 `stat`。
+
+### `POST /sync/pull`
+
+```json
+{ "table": "tr", "modelId": "01M9YH80Y1A0S9ZPD3YYDS84NQ", "rev": "01...", "cursor": null }
+```
+
+`rev` 必填且必须属于当前流；`cursor` 是上一页返回的续页键，首页省略或 `null`。
+返回：
+
+```json
+{
+    "status": 200,
+    "message": "ok",
+    "data": {
+        "rows": [
+            {
+                "line_id": "...",
+                "model_id": "...",
+                "engine": "...",
+                "text": "...",
+                "score": 0.8,
+                "created_at": 1767225600,
+                "updated_at": 1767225601
+            }
+        ],
+        "cursor": null,
+        "nextRev": "01..."
+    }
+}
+```
+
+- 每页最多 1000 行，按行主键升序（`line.id`、`tr.line_id`、`best.line_id`、`model.id` 在各自流内）。
+- 只取 `rev` 列等于请求 `rev` 的当前行。已被覆盖的行不会出现；旧 `rev` 可以只有 `rows: []`。
+- 还有下一页时 `cursor` 是非空字符串、`nextRev` 为 `null`；最后一页 `cursor` 为 `null`，`nextRev` 才是该流中紧随这条 `rev` 的下一条或 `null`。
+- 返回行不带 `rev` 字段；`tr` 带 `model_id`。其它字段与本地表一致。
+- 客户端必须把同一 `rev` 的全部分页取完才算拿到一条完整修订；任意一页失败就整条重来。
+
+### `POST /sync/push`
+
+只接受 `line` 或 `tr`。请求一次一个流、一批至多 1000 行；空数组合法但无写入。
+
+```json
+{"table":"line","rows":[{"id":"...","src_text":"...","src_lang":"ja","tgt_lang":"zh","created_at":1767225600}]}
+{"table":"tr","modelId":"01M9YH80Y1A0S9ZPD3YYDS84NQ","rows":[{"line_id":"...","engine":"qwen3","text":"...","score":0.8,"created_at":1767225600,"updated_at":1767225601}]}
+```
+
+`tr` 行可以省略 `model_id`；若给出，必须等于顶层 `modelId`。同一批里 `line.id` 或 `tr.line_id` 不能重复。
+`line.src_text` 必须至少含一个 Unicode 文字或数字（Letter / Number，判定同下文 `tr.text`）。
+空串、仅空白、标点、符号或表情的原文只拒绝该行（`reason: "invalid_source"`），不裁剪或改写原文。
+`line.src_lang` 与 `line.tgt_lang` 必须是 2–3 个小写字母的短语种码（如 `ja`、`eng`），
+或 `xxx_Xxxx` 形式的 FLORES 码（如 `jpn_Jpan`、`zho_Hans`）；其它值只拒绝该行（`reason: "invalid_language"`）。
+同一行原文和语言同时无效时，`invalid_source` 优先于 `invalid_language`。
+`tr.text` 必须是字符串，且至少含一个 Unicode 文字或数字（Letter / Number，`\p{L}` / `\p{N}`）。
+文字包括汉字、日文假名及各语种字母，不限英文；纯数字也有效。`你好！`、`こんにちは……` 这类文字与标点混合的译文有效。
+空串，或只有空白、标点、符号、表情而不含文字或数字的字符串，仅拒绝该行（`reason: "invalid_translation"`），不裁剪或改写原文。
+译文和分数同时无效时，`invalid_translation` 优先于 `invalid_score`。
+`tr` 的有效 `score` 必须是有限数值且在 `[0, 100]` 内（含端点，`0` 与 `100` 有效）。缺失、`null`、非数值、
+`NaN`/`Infinity` 等非有限数值（含 JSON 的 `1e999`）以及越界值（如 `-0.01`、`101`、`100.0001`）都仅拒绝该行
+（`reason: "invalid_score"`）；被拒绝的行不写 tr、不重算该行 best、不发 rev，有效行照常处理。其它畸形数据
+（如非法字段、重复 id 或 `model_id` 不匹配）仍返回 `400`，
+整批不写入；逐行拒绝不豁免其它字段校验。
+`line` 的 `id` 与原文内容由客户端生成；同 id 的 `src_text` / `src_lang` / `tgt_lang` 已存在后不可改，
+`created_at` 不参与身份比较且重推不覆盖服务端值。`best` / `model` 不在推送范围内。
+
+返回：
+
+```json
+{
+    "status": 200,
+    "message": "ok",
+    "data": {
+        "rev": "01...",
+        "results": [
+            { "id": "...", "status": "written", "rev": "01..." },
+            { "id": "...", "status": "conflict", "rev": "01..." },
+            { "id": "...", "status": "rejected", "reason": "invalid_translation", "rev": null },
+            { "id": "...", "status": "rejected", "reason": "invalid_score", "rev": null }
+        ]
+    }
+}
+```
+
+- `results` 与请求 `rows` 等长且顺序对应；每项含 `id`（line 的 `id` 或 tr 的 `line_id`）、
+  `status`（`written|unchanged|conflict|rejected`）、`rev`，仅 `rejected` 另带 `reason`。不返回胜出行内容；冲突行要用它的 `rev` 另行 `pull` 当前值。
+- `written`：这次确有插入或实际更新，得到批次的新 rev；本批所有 `written` 行共用返回的顶层 `rev`。
+- `unchanged`：同样的内容已在服务端，返回它原来的 `rev`；不产生新 rev。
+- `conflict`：新值不能覆盖现有服务端版本，返回服务端当前胜出行的 `rev`；不写入、不产生新 rev。
+- `rejected`：`line` 的无效原文（`invalid_source`）或无效语言（`invalid_language`）；`tr` 的无效译文（`invalid_translation`）或无效分数（`invalid_score`）。`line` 先检查原文再检查语言；`tr` 先检查译文再检查分数。被拒行的 `rev` 为 `null`，不写该行或重算 best、不发 rev，也不要求客户端回拉；不拒绝整批，其它有效行照常处理。
+- 顶层 `rev` 是本次新写入的批次编号；全部 `unchanged`/`conflict`/`rejected` 或空批时为 `null`。**客户端须逐条处理回执；仅 `written` / `unchanged` 按 `results[i].rev` 写回，`conflict` 留作补拉线索，`rejected` 不写回编号；不能把顶层 rev 套给所有行。**
+- 同一事务内完成数据行（含 `line` 的写入前冲突校验）、`best` 重算、相关 `best` 行及其 rev、`rev` 表元数据；
+  任意一步失败全部回滚。`line` 批内有冲突（包括并发写入造成的冲突）时返回 `400`、整批不落库、不发 rev。
+  重复推同一内容不会新发编号。
+
+## 客户端调用次序
+
+`stat` → 有 `nextRev` 才 `pull`；`pull` 完整成功后再 `stat` 下一条。
+没有变化时只发 `stat`，不发 `pull`。同步的具体时机和本地账本见
+[`videosub/docs/sync.md`](../videosub/docs/sync.md)。
+
+## 实现与测试
+
+- 入口 `src/index.ts`；控制器在 `src/controllers/`；Hono 中间件在 `src/middlewares/`
+  （`context-storage`、`bearer-auth`、`request-id`、`logger`、`etag`；etag 只对 GET/HEAD 生效，
+  所以目前只作用于 `/health`，不做业务缓存）。`context-storage` 最先注册，请求内可用
+  `src/utils/context.ts` 的 `getContext()` / `getEnv()` / `getDB()` / `getKV()` 读取请求上下文和绑定；
+  服务函数不接收 db/binding 参数，直接调用 `src/db/index.ts` 的 `getDatabase()`（基于 `getDB()`）。
+- 读取、按类型取行和推送写入都用 Drizzle（`src/db/schema/*.ts`、`src/services/pull.ts`、
+  `src/services/revs.ts`、`src/services/push.ts`）。`push` 用 `insert`、`onConflictDoUpdate` 和必要的
+  `sql` 片段表达条件写入，把原子更新和 best 重算放进同一个 Drizzle `db.batch()`。
+- 服务端只在 D1 保存当前行与 `rev` 元数据；不保存历史快照，不按时间窗口分片，不提供旧 `/check` 接口。
+- KV 只保存 `token`。`GET /health`、`POST /sync/stat`、`POST /sync/pull`、`POST /sync/push` 是全部路由。
+- 测试：所有测试文件都用 `.test.ts` 后缀。`test/*.test.ts` 是走 Worker HTTP 壳的集成测试；只测单个源文件的单元测试放在源文件隔壁的 `<同名>.test.ts`
+  （如 `src/utils/context.test.ts`）。Vitest + `@cloudflare/vitest-plugin`，迁移由 `test/apply-migrations.ts` 灌入。

@@ -1,0 +1,26 @@
+ls:
+  videosub/migrations:
+    .dir: exists:1
+    .: exists:0
+    .*: exists:0
+    .sql: regex:\d{4}_[^.]+
+    .py: regex:\d{4}_[^.]+
+    .md: regex:AGENTS
+  videosub/migrations/*:
+    .dir: exists:0
+  videosub-cf/migrations:
+    .dir: exists:1
+    .: exists:0
+    .*: exists:0
+    .sql: regex:\d{4}_[^.]+
+    .md: regex:AGENTS
+  videosub-cf/migrations/*:
+    .dir: exists:0
+
+ignore:
+  - .git
+  - .cache
+  - .venv
+  - "**/node_modules"
+  - videosub/migrations/__pycache__
+  - videosub-cf/migrations/meta

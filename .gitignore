@@ -82,3 +82,8 @@ ehthumbs.db
 desktop.ini
 $RECYCLE.BIN/
 .DS_Store
+
+
+node_modules/
+.wrangler/
+.turbo/

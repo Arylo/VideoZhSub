@@ -1,0 +1,11 @@
+{
+  "name": "devops",
+  "private": true,
+  "scripts": {
+    "lint": "ls-lint --workdir .. --config .ls-lint.yml",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@ls-lint/ls-lint": "^2.3.2"
+  }
+}
