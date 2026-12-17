@@ -9,22 +9,55 @@ VideoZhSub 翻译记忆的远端同步服务：Hono + Cloudflare Workers，数�
 架构与数据：[云端架构](docs/architecture.md) · [数据库结构](docs/database.md) ·
 [项目总架构](../docs/architecture.md) · [总流程图](../docs/workflow.md)。
 
-## 首次部署
+## 部署
 
-需要 Node.js 22.12+。在 `videosub-cf/` 下执行：
+需要 Node.js 22.12+。仓库根目录先安装依赖并创建资源（只需一次）：
 
 1. `npm ci`
-2. `npx wrangler d1 create videosub`，把返回的 `database_id` 填进 `wrangler.toml` 的 `DB` 绑定。
-3. `npx wrangler kv namespace create KV`，把返回的 `id` 填进 `wrangler.toml` 的 `KV` 绑定。
-4. `npx wrangler d1 migrations apply videosub --remote`，依次建表并写入初始模型目录（见下）。
-5. `npx wrangler kv key put --binding KV token "<secret>" --remote`，用实际密钥替换 `<secret>`。
-6. `npm run deploy`。
+2. `npx wrangler d1 create videosub`，记下返回的 Database ID。
+3. `npx wrangler kv namespace create KV`，记下返回的 Namespace ID。
 
-`wrangler.toml` 里的 `REPLACE_WITH_*` 只是占位，部署前必须替换；不要把真实 token 写进仓库。
+把两个 ID 放进当前环境变量，不要写进仓库：
+
+```sh
+export D1_DATABASE_ID=<database_id>
+export KV_NAMESPACE_ID=<namespace_id>
+```
+
+在仓库根目录生成部署配置。`devops` 的 build 从 `wrangler.toml` 模板渲染出
+`wrangler.deploy.toml`（已被 `.gitignore` 忽略）：
+
+```sh
+npm run build -w devops
+```
+
+首次部署还要在 `videosub-cf/` 下用生成的配置应用迁移、写入 token：
+
+```sh
+cd videosub-cf
+npx wrangler d1 migrations apply videosub --remote -c wrangler.deploy.toml
+npx wrangler kv key put --binding KV token "<secret>" --remote -c wrangler.deploy.toml
+cd ..
+```
+
+然后回仓库根目录部署 Worker：
+
+```sh
+npm run deploy:cf
+```
+
+`npm run deploy:cf` 只部署 Worker，不生成配置；需要重新生成时先运行 `npm run build -w devops`。
+`wrangler.toml` 是仓库内模板，`REPLACE_WITH_*` 占位保持原样，真实 ID 只来自环境变量；不要把真实 token 写进仓库。
 KV 的 `token` 值可以用逗号或换行分隔多个 token，便于轮换；轮换只改 KV，不用重新部署。
 
-本地检查：`npm test`（Vitest 跑在 workerd 里，D1/KV 是真实的 Miniflare 绑定）、
-`npm run lint`、`npx wrangler d1 migrations apply videosub --local`。
+### Cloudflare Workers Builds
+
+连接 Git 仓库，根目录保持为仓库根目录。Build command 用 `npm ci && npm run build -w devops`，
+Deploy command 用 `npm run deploy:cf`，并在 Build variables 中设置 `D1_DATABASE_ID`、`KV_NAMESPACE_ID`。
+D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手动完成；部署认证由 Workers Builds 提供。
+
+本地检查：在仓库根目录运行 `npm test`、`npm run lint`；本地 D1 迁移在 `videosub-cf/` 下运行
+`npx wrangler d1 migrations apply videosub --local`。
 
 ## 数据与流
 

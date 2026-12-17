@@ -40,7 +40,8 @@
 ## 代码归属
 
 全局要求 / 描述 / 约束留在这里和 `docs/`；程序或平台相关的结构与规则放各自目录的 `AGENTS.md`：
-`videosub/AGENTS.md`（入口、分层、环境变量、验证）、`videosub-cf/AGENTS.md`（远端服务约束）。
+`videosub/AGENTS.md`（入口、分层、环境变量、验证）、`videosub-cf/AGENTS.md`（远端服务约束）、
+`devops/AGENTS.md`（仓库级开发工具、迁移命名与部署配置生成）。
 
 - **文档与测试跟着归属走**：`docs/` 只放全局要求/描述/约束（提交信息、目录结构与开发）；
   与程序或平台相关的文档放各区域自己的 `docs/`（如 `videosub/docs/`），测试放各自区域的 `tests/`

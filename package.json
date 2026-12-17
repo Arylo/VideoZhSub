@@ -7,6 +7,7 @@
   ],
   "scripts": {
     "dev": "turbo run dev",
+    "deploy:cf": "npm run deploy -w videosub-cf",
     "fix": "turbo run fix",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",

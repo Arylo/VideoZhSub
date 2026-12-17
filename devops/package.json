@@ -2,6 +2,7 @@
   "name": "devops",
   "private": true,
   "scripts": {
+    "build": "node render-wrangler.mjs",
     "lint": "ls-lint --workdir .. --config .ls-lint.yml",
     "test": "node --test"
   },

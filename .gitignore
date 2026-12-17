@@ -62,6 +62,7 @@ hf/
 !**/*.sample.srt
 
 # ---- 本机私有配置（绝对路径 / 密钥不要进仓库） ----
+videosub-cf/wrangler.deploy.toml
 config.local.json
 config.json.bak
 *.secret.json
