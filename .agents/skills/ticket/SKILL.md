@@ -57,7 +57,7 @@ python .agents/skills/ticket/scripts/ticket.py revise VZS-1 --body-file ticket-b
 
 ## 记录规则
 
-`--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名。
+`--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名，也不要自己缩写或沿用别处旧名字。用 pi agent 跑时模型名取环境变量 `PI_MODEL`（如 `--source "$PI_MODEL"`）。
 
 CLI 自动记录带时区的当前时间与 `branch@commit（tree SHA）`，commit 与 tree SHA 均取 6 位，并把这些信息随评论追加。无法取得信息或校验失败时不要手写伪造，先处理原因。
 

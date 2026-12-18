@@ -28,7 +28,7 @@ python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progr
 - 进入 `Released` 前把根目录 `CHANGELOG.md` 中对应版本条目定稿；进入后该条目不再修改，回退里程碑也不恢复修改权。
 - `--to Released` 要求该版本所有工单为 `Ready to Release` 或 `Done`。CLI 把 `Ready to Release` 逐个转为 `Done`、写入发布依据与状态评论，再写入里程碑；`Done` 不动；有未就绪工单时拒绝且不写入任何文件。
 - 已 `Released` 里程碑的工单必须全部 `Done`（`check` 校验）。之后不能新建工单或转入非 `Done` 工单，不能把 `Done` 退回或移出工单；确需调整先回退里程碑状态。回退不会自动回退工单。
-- `--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名。
+- `--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名，也不要自己缩写或沿用别处旧名字。用 pi agent 跑时模型名取环境变量 `PI_MODEL`（如 `--source "$PI_MODEL"`）。
 
 ## 新增当前计划
 
