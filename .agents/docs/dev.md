@@ -28,7 +28,9 @@ zhsub.py            兼容入口（runpy → cli/zhsub.py）
 cli/                所有命令行脚本与参数
 videosub/           真正的代码（见上）
 .agents/docs/       全局协作文档：rules/ 下每条约束一个文件，另有提交信息与目录结构说明
-docs/               全局项目总览（总架构与总流程图、版本计划）
+docs/               全局项目总览（总架构、总流程图、工单与里程碑）
+docs/tickets/       工单正文与当前计划（ticket CLI 管理）
+docs/milestones/    版本里程碑、编号计划与由目标版本派生的工单清单（milestone CLI 管理）
 videosub/docs/      videosub 程序与平台相关文档（配置 / 模型 / 流水线 / 用法 / 结构图…）
 videosub/tests/     videosub 的 Python 测试（平铺的 test_*.py）
 videosub-cf/        远端同步服务（Hono + Workers，D1 存表、KV 存 token，仅接口无页面）

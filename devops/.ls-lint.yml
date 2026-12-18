@@ -16,6 +16,38 @@ ls:
     .md: regex:AGENTS
   videosub-cf/migrations/*:
     .dir: exists:0
+  docs/tickets:
+    .md: regex:AGENTS
+    .: exists:0
+    .*: exists:0
+  docs/tickets/*:
+    .dir: regex:VZS-[1-9][0-9]*
+    .md: regex:TICKET
+    .: exists:0
+    .*: exists:0
+  docs/tickets/VZS-*/plan:
+    .dir: regex:plan
+    .md: regex:PLAN-[1-9][0-9]*
+    .: exists:0
+    .*: exists:0
+  docs/tickets/VZS-*/plan/*:
+    .dir: exists:0
+  docs/milestones:
+    .md: regex:AGENTS
+    .: exists:0
+    .*: exists:0
+  docs/milestones/*:
+    .dir: regex:v[0-9]+\.[0-9]+\.[0-9]+
+    .md: regex:MILESTONE
+    .: exists:0
+    .*: exists:0
+  docs/milestones/*/plan:
+    .dir: regex:plan
+    .md: regex:PLAN-[1-9][0-9]*
+    .: exists:0
+    .*: exists:0
+  docs/milestones/*/plan/*:
+    .dir: exists:0
 
 ignore:
   - .git

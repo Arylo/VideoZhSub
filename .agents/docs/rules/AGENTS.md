@@ -7,10 +7,26 @@
 - [确认计划不等于批准执行](planning/plan-confirmation-not-execution.md)：确认计划或回答决策点后仍停在计划阶段，等待明确指令。
 - [动手前先说明改法](planning/plan-before-action.md)：先说明改哪些文件、怎么改、怎么验证。
 - [分批任务每批停下汇报](planning/batch-stop-and-report.md)：每批结束停下汇报并等确认。
+- [计划文档](planning/plan-documents.md)：工单与里程碑计划的位置、结构、验收与更新规则。
+
+## tickets
+
+- [工单位置与命名](tickets/ticket-layout.md)：工单目录、正文和计划目录的固定位置与命名。
+- [工单正文](tickets/ticket-format.md)：`TICKET.md` 的固定结构与大体验收要求。
+- [工单 Comments](tickets/ticket-comments.md)：评论的固定格式、来源与 Git 基线，以及自动追加时机。
+- [工单状态](tickets/ticket-status.md)：五态定义、流转条件与切换时的评论要求。
+- [工单操作使用 ticket skill](tickets/ticket-operations.md)：工单写操作使用 ticket CLI；check 做机械校验。
+
+## milestones
+
+- [里程碑](milestones/milestone-documents.md)：版本三态、由目标版本派生的工单清单，以及 milestone CLI 与校验。
+- [SQL 备份旧表必须建单删除](milestones/sql-backup-old-table-ticket.md)：里程碑的 SQL 迁移备份了旧表，就要新增工单跟踪删除。
+- [已发布版本的更新日志](milestones/changelog.md)：根目录 CHANGELOG 中已发布版本的条目是发布快照，不再修改。
 
 ## docs
 
 - [说明只写职责、行为与限制](docs/docs-describe-behavior.md)：不把修复过程、开发轮次或纠错叙述写进注释和文档。
+- [README 只维护稳定索引](docs/readme-index.md)：README 不逐条列举具体工单、里程碑及其计划与状态。
 
 ## git
 
