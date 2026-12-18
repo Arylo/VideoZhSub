@@ -33,5 +33,5 @@
 
 ## 必须/验证
 
-- 改完跑 `python -m videosub.modelhub verify`、`python -m videosub.modelhub list`，再按 `videosub/AGENTS.md` 跑 `compileall`、Python 测试、`zhsub --print-models` 与相关命令。
+- 改完跑 `python -m videosub.modelhub verify`、`python -m videosub.modelhub list`，再按 [videosub 的验证约束](../.agents/docs/rules/verification/verify-after-change.md) 跑 `compileall`、Python 测试、`python zhsub.py --print-models` 与相关命令。
 - 加模型至少给一对 `<slug>.json` + `<slug>.py`，运行 sync 后确认六类角色覆盖；真实加载验证另做，没有真跑过不要声称模型可用。

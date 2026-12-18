@@ -88,7 +88,7 @@ python cli/sync.py                         :: 手动同步远端（需 .env 配�
 | [云端数据库结构](videosub-cf/docs/database.md) | D1 五张表的字段、主键、索引和同步编号关系 |
 | [云端部署与接口](videosub-cf/README.md) | Worker 的首次部署、D1/KV、接口和测试入口 |
 | [排错与已知限制](videosub/docs/troubleshooting.md) | 显存耗尽、Vulkan 的坑、macOS（Metal / COMET / 字体）的坑、能力边界 |
-| [目录结构与开发](docs/dev.md) | 代码结构（分层 / 每个目录放什么）、改动约定 |
-| [提交信息](docs/commit.md) | commit message 的格式、type / scope 清单、提交前检查 |
+| [目录结构与开发](.agents/docs/dev.md) | 代码结构（分层 / 每个目录放什么）、改动约定 |
+| [提交信息](.agents/docs/commit.md) | commit message 的格式、type / scope 清单、提交前检查 |
 | [v0.1.0 开发计划](docs/plan/v0.1.0.md) | 本版范围、发布前缺口与验收场景 |
 | [v0.2.0 开发计划](docs/plan/v0.2.0.md) | 已确认留到下一版的清理事项 |

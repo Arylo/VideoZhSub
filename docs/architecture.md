@@ -1,6 +1,6 @@
 # 项目总架构
 
-> [← 返回 README](../README.md) · [总流程图](workflow.md) · [本地架构](../videosub/docs/architecture.md) · [云端架构](../videosub-cf/docs/architecture.md) · [目录结构与开发](dev.md)
+> [← 返回 README](../README.md) · [总流程图](workflow.md) · [本地架构](../videosub/docs/architecture.md) · [云端架构](../videosub-cf/docs/architecture.md) · [目录结构与开发](../.agents/docs/dev.md)
 
 项目由本地处理程序和可选的云端同步服务组成。视频解析、语音识别、清洗、翻译、打分和写字幕都在本机完成；
 只有翻译记忆可以（不必须）通过 HTTPS 与服务端同步。没有同步配置时，整个项目是纯本地工具。
@@ -42,7 +42,7 @@ flowchart TB
   `ZHSUB_HOME` 下。它是日常运行的唯一持久本地状态。
 - **云端 `videosub-cf/`**：Hono 运行在 Cloudflare Workers，D1 存共享记忆与编号账本，KV 只存鉴权 token。
   它只接受 stat / pull / push 请求，不解析视频、不调用模型、不生成字幕。
-- **文档与验证**：`videosub/docs/` 写本地程序，`videosub-cf/docs/` 写云端服务，`docs/` 写跨项目的全局约定与总览；
+- **文档与验证**：`videosub/docs/` 写本地程序，`videosub-cf/docs/` 写云端服务，`docs/` 写跨项目的总览与版本计划，`.agents/docs/` 写全局协作规则与说明（`rules/` 下每条约束一个文件）；
   对应测试分别在 `videosub/tests/` 和 `videosub-cf/test/`。
 
 ## 数据与职责边界
@@ -68,7 +68,8 @@ zhsub.py              兼容入口（转发到 cli/zhsub.py）
 cli/                  所有命令行脚本与参数定义
 videosub/             本地 Python 程序（代码 + tests/ + docs/ + migrations/）
 videosub-cf/          云端同步服务（src/ + test/ + docs/ + migrations/）
-docs/                 跨项目的总览、目录约定与提交规则
+docs/                 跨项目的总览与版本计划
+.agents/docs/         全局协作规则与说明（rules/ 下每条约束一个文件）
 ```
 
 更细的本地模块关系见 [本地架构](../videosub/docs/architecture.md)，云端请求链路见

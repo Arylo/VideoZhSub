@@ -1,6 +1,6 @@
 # 本地架构
 
-> [← 返回 README](../../README.md) · [本地数据库结构](database.md) · [不同流程的流程图](flows.md) · [流水线详解](pipeline.md) · [目录结构与开发](../../docs/dev.md)
+> [← 返回 README](../../README.md) · [本地数据库结构](database.md) · [不同流程的流程图](flows.md) · [流水线详解](pipeline.md) · [目录结构与开发](../../.agents/docs/dev.md)
 
 `videosub` 是本机 Python 程序：CLI 交给流程层编排，模型层描述各模型怎样工作，
 服务层负责数据库、第三方程序和文件，基础层提供环境与纯逻辑工具。
@@ -108,7 +108,7 @@ flowchart TB
 | `db/` | SQLite 连接、`Store`、迁移执行与账本核对 | 业务表读写 |
 | `utils/` | 纯逻辑与环境变量唯一入口（`env.py`）；文本、音频、日志等 | 写数据库、起进程、落盘（`env.py` 加载配置和 `gguf.py` 只读文件头除外） |
 
-具体改动边界见各目录的 `AGENTS.md`；代码目录的完整清单见 [目录结构与开发](../../docs/dev.md)。
+具体改动边界见各目录的 `AGENTS.md`（根与一级子项目的入口指向各自的 `.agents/docs/rules/AGENTS.md`）；代码目录的完整清单见 [目录结构与开发](../../.agents/docs/dev.md)。
 
 ## 一次运行的组成
 

@@ -36,4 +36,4 @@
   再在 `pipelines/__init__.py` 注册；共用步骤写进 `steps.py`
 - 日志带阶段前缀和两级缩进，进度按整 10% 节流；阶段耗时写 `run.phase`
 - 早退优先：已有成品字幕、`--srt-only`、`--no-translate` 等不要白跑模型
-- 改完自检：`zhsub --help` / `--print-models` / `--memory-report` / `--fix-scores`、`check_engines --help`
+- 改完自检：`python zhsub.py --help`、`python zhsub.py --print-models`、`python zhsub.py --memory-report`、`python zhsub.py --fix-scores`、`python cli/check_engines.py --help`

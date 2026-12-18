@@ -88,3 +88,4 @@ $RECYCLE.BIN/
 node_modules/
 .wrangler/
 .turbo/
+!**/.agents/docs/rules/**
