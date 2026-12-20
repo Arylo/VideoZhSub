@@ -276,6 +276,11 @@ class TicketCLITest(unittest.TestCase):
         errors = ticket_cli.check_tree(self.root)
         self.assertTrue(any("连续递增" in error for error in errors), errors)
 
+    def test_check_accepts_ticket_numbers_past_ten(self):
+        for number in range(1, 11):
+            ticket_cli.new_ticket(self.root, f"工单{number}", BODY, "manual")
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+
     def test_check_reports_current_plan_mismatch(self):
         ticket_cli.new_ticket(self.root, "计划一致性", BODY, "manual")
         ticket_cli.add_plan(self.root, "VZS-1", "第一版方案", PLAN_BODY, "manual")

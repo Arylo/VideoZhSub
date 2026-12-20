@@ -72,6 +72,7 @@ def check_tree(root: Path) -> list[str]:
             errors.append(f"docs/tickets/{entry.name}: 只允许 AGENTS.md 与 VZS-N/ 目录")
             continue
         numbers.append(int(match.group(1)))
+    numbers.sort()
     if numbers and numbers != list(range(1, max(numbers) + 1)):
         errors.append("docs/tickets: 工单编号必须从 VZS-1 起连续递增")
     for number in sorted(set(numbers)):
