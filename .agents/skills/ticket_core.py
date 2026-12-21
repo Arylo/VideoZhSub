@@ -31,6 +31,8 @@ VERSION_LINK_RE = re.compile(
     r"\[(v\d+\.\d+\.\d+)\]\(\.\./\.\./milestones/(v\d+\.\d+\.\d+)/MILESTONE\.md\)"
 )
 REPLACED_PLAN_RE = re.compile(r"\[PLAN-([1-9]\d*)\]\(PLAN-\1\.md\)")
+TICKET_LIST_NAME = "README.md"
+TICKET_LIST_TITLE = "# 工单列表"
 
 
 class TicketError(Exception):
@@ -498,3 +500,118 @@ def _ticket_numbers(root: Path) -> list[int]:
         if match and entry.is_dir():
             numbers.append(int(match.group(1)))
     return sorted(numbers)
+
+
+def _ticket_list_path(root: Path) -> Path:
+    return root / "docs" / "tickets" / TICKET_LIST_NAME
+
+
+def _milestone_states(root: Path) -> dict[str, str]:
+    base = root / "docs" / "milestones"
+    if not base.is_dir():
+        return {}
+    versions = [
+        entry.name
+        for entry in base.iterdir()
+        if entry.is_dir() and VERSION_RE.fullmatch(entry.name)
+    ]
+    states: dict[str, str] = {}
+    for version in sorted(
+        versions, key=lambda value: tuple(int(part) for part in value[1:].split("."))
+    ):
+        try:
+            states[version] = _metadata(
+                _read(base / version / "MILESTONE.md"), "状态"
+            )
+        except TicketError:
+            continue
+    return states
+
+
+def _ticket_list_row(number: int, text: str) -> str:
+    first = text.splitlines()[0] if text else ""
+    match = re.match(r"^# VZS-[1-9]\d* (.+)$", first)
+    title = match.group(1) if match else ""
+    status = _metadata(text, "状态")
+    version = _version_display(_metadata(text, "目标版本"))
+    plan = _current_plan(_metadata(text, "当前计划"))
+    plan_text = "无" if plan is None else f"[PLAN-{plan}](VZS-{number}/plan/PLAN-{plan}.md)"
+    title = title.replace("|", "\\|")
+    return f"| [VZS-{number}](VZS-{number}/TICKET.md) | {status} | {version} | {plan_text} | {title} |"
+
+
+def _ticket_list_table(rows: list[str]) -> str:
+    lines = [
+        "| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |",
+        "| --- | --- | --- | --- | --- |",
+        *rows,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _ticket_list_groups(groups: list[tuple[str, list[str]]]) -> list[str]:
+    if not groups:
+        return ["", "无。"]
+    lines: list[str] = []
+    for version, rows in groups:
+        body = _ticket_list_table(rows).rstrip("\n") if rows else "无。"
+        lines += ["", f"### {version}", "", body]
+    return lines
+
+
+def _ticket_list_markdown(root: Path) -> str:
+    root = Path(root)
+    states = _milestone_states(root)
+    grouped: dict[str, list[str]] = {version: [] for version in states}
+    uncategorized: list[str] = []
+    for number in _ticket_numbers(root):
+        text = _read(_ticket_path(root, number))
+        version = _version_name(_metadata(text, "目标版本"))
+        row = _ticket_list_row(number, text)
+        if version in grouped:
+            grouped[version].append(row)
+        else:
+            uncategorized.append(row)
+    lines = [TICKET_LIST_TITLE, "", "## 未发布里程碑"]
+    unreleased = [
+        (version, grouped[version])
+        for version, status in states.items()
+        if status != "Released"
+    ]
+    lines += _ticket_list_groups(unreleased)
+    lines += ["", "## 未分类", ""]
+    lines.append(
+        _ticket_list_table(uncategorized).rstrip("\n") if uncategorized else "无。"
+    )
+    lines += ["", "## 已发布里程碑"]
+    released = [
+        (version, grouped[version])
+        for version, status in states.items()
+        if status == "Released"
+    ]
+    lines += _ticket_list_groups(released)
+    return "\n".join(lines) + "\n"
+
+
+def _ticket_list_snapshot(root: Path) -> str | None:
+    path = _ticket_list_path(root)
+    return _read(path) if path.is_file() else None
+
+
+def _restore_ticket_list(root: Path, snapshot: str | None) -> None:
+    path = _ticket_list_path(root)
+    if snapshot is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        _write_atomic(path, snapshot)
+
+
+def _refresh_ticket_list(root: Path) -> Path:
+    path = _ticket_list_path(root)
+    text = _ticket_list_markdown(root)
+    if not path.is_file() or _read(path) != text:
+        _write_atomic(path, text)
+    return path

@@ -1,0 +1,44 @@
+# 工单列表
+
+## 未发布里程碑
+
+无。
+
+## 未分类
+
+| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
+| --- | --- | --- | --- | --- |
+| [VZS-1](VZS-1/TICKET.md) | ToDo | 未排期 | 无 | 清理 0004 迁移保留的旧备份表 |
+| [VZS-2](VZS-2/TICKET.md) | ToDo | 未排期 | 无 | 远端同步请求被 Cloudflare 按客户端签名拦成 403 |
+| [VZS-3](VZS-3/TICKET.md) | ToDo | 未排期 | 无 | 远端同步 5xx 缺少响应体摘要与重试退避 |
+| [VZS-4](VZS-4/TICKET.md) | ToDo | 未排期 | 无 | 推送分页过大触发 D1 单次调用语句上限 |
+| [VZS-5](VZS-5/TICKET.md) | ToDo | 未排期 | 无 | D1 写入配额耗尽时的错误语义与客户端停手 |
+| [VZS-6](VZS-6/TICKET.md) | ToDo | 未排期 | 无 | 远端数据缺少按行清理的删除途径 |
+| [VZS-7](VZS-7/TICKET.md) | ToDo | 未排期 | 无 | 拆分翻译打分模块以支持多种打分方式 |
+| [VZS-8](VZS-8/TICKET.md) | ToDo | 未排期 | 无 | 支持更多 ASR 模型 |
+| [VZS-9](VZS-9/TICKET.md) | ToDo | 未排期 | 无 | 增加基于 Tauri 的 PC 图形客户端 |
+| [VZS-10](VZS-10/TICKET.md) | ToDo | 未排期 | 无 | 主流程改用 Rust，模型调用子流程保持 Python |
+| [VZS-11](VZS-11/TICKET.md) | ToDo | 未排期 | 无 | 翻译支持线上 LLM |
+| [VZS-12](VZS-12/TICKET.md) | ToDo | 未排期 | 无 | 区分通用翻译模型与语言专长翻译模型 |
+| [VZS-13](VZS-13/TICKET.md) | ToDo | 未排期 | 无 | line 标识改为原文 md5 并将目标语言移入 tr 表 |
+| [VZS-14](VZS-14/TICKET.md) | ToDo | 未排期 | 无 | 统一命令行日志格式 |
+| [VZS-15](VZS-15/TICKET.md) | ToDo | 未排期 | 无 | 为同步流程补充日志 |
+| [VZS-16](VZS-16/TICKET.md) | ToDo | 未排期 | 无 | 客户端数据库访问使用 ORM |
+| [VZS-17](VZS-17/TICKET.md) | ToDo | 未排期 | 无 | 云端增加翻译数据查看页面与模型跳转 |
+| [VZS-18](VZS-18/TICKET.md) | ToDo | 未排期 | 无 | Rust 主流程下使用 Python 库下载模型 |
+| [VZS-19](VZS-19/TICKET.md) | ToDo | 未排期 | 无 | 支持本地客户端独立打包 |
+| [VZS-20](VZS-20/TICKET.md) | ToDo | 未排期 | 无 | CI/CD 支持打包 Windows 本地客户端 |
+| [VZS-21](VZS-21/TICKET.md) | ToDo | 未排期 | 无 | 增加 CometKiwi XL 与 CometKiwi XXL 打分模型 |
+| [VZS-22](VZS-22/TICKET.md) | ToDo | 未排期 | 无 | 接入 commitlint 校验提交信息 |
+| [VZS-23](VZS-23/TICKET.md) | ToDo | 未排期 | 无 | 工单评论同时记录 Agent 名与模型名 |
+| [VZS-24](VZS-24/TICKET.md) | ToDo | 未排期 | 无 | Python 接入 standard check 静态检查 |
+| [VZS-25](VZS-25/TICKET.md) | ToDo | 未排期 | 无 | Rust 接入 standard check 静态检查 |
+| [VZS-26](VZS-26/TICKET.md) | ToDo | 未排期 | 无 | 评估 Python 模型调用使用 NobodyWho |
+| [VZS-27](VZS-27/TICKET.md) | ToDo | 未排期 | 无 | VZS-11 验收允许 LLM API 使用 LangChain |
+| [VZS-28](VZS-28/TICKET.md) | ToDo | 未排期 | 无 | 增加术语表并支持固定名词译法 |
+
+## 已发布里程碑
+
+### v0.1.0
+
+无。

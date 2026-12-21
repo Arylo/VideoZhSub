@@ -8,5 +8,6 @@
 - 用 `milestone.py new vX.Y.Z --source …` 建立里程碑，初始状态 `ToDo`、当前计划 `无`；新建不要求已有计划。`milestone.py list` 只读列出状态、当前计划与工单数。
 - 进入非 `ToDo` 状态前须有当前计划。用 `milestone.py plan vX.Y.Z --title … --body-file … --source …` 从 `PLAN-1` 起连续编号，保留旧版并在新计划写明替代关系；CLI 更新当前计划并追加 Comments。已 `Released` 不能新增计划，先回退状态。
 - `## 工单` 只列目标版本为该版本的全部工单，按工单编号链接各自的 `TICKET.md`；它由 CLI 从工单「目标版本」派生，不在里程碑重复工单状态、范围、验收或进展。新建工单或变更目标版本时自动维护，不手写；漂移时用 `milestone.py sync [vX.Y.Z]` 重建。
+- 里程碑新建、新增计划和状态流转会同时刷新 `docs/tickets/README.md` 工单列表；刷新失败时回滚本次写入。
 - `docs/milestones/` 只放 `AGENTS.md` 与 `vX.Y.Z/` 目录；每个版本目录放 `MILESTONE.md`，有计划的版本另放 `plan/PLAN-N.md`，未制定计划时不创建 `plan/`。不再使用 `docs/plan/` 或版本目录顶层的 `PLAN.md`。来源、时间与 Git 基线沿用[工单 Comments](../tickets/ticket-comments.md) 的规则；Comments 只追加，不改写历史。
 - `milestone.py check` 校验里程碑并接入 CI；工单自身的校验由 [ticket skill](../../../skills/ticket/SKILL.md) 负责。

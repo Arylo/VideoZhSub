@@ -12,6 +12,7 @@
 ## tickets
 
 - [工单位置与命名](tickets/ticket-layout.md)：工单目录、正文和计划目录的固定位置与命名。
+- [工单列表](tickets/ticket-list.md)：`docs/tickets/README.md` 的字段、自动刷新与校验。
 - [工单正文](tickets/ticket-format.md)：`TICKET.md` 的固定结构与大体验收要求。
 - [工单 Comments](tickets/ticket-comments.md)：评论的固定格式、来源与 Git 基线，以及自动追加时机。
 - [工单状态](tickets/ticket-status.md)：五态定义、流转条件与切换时的评论要求。

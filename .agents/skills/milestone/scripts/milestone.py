@@ -37,7 +37,10 @@ from ticket_core import (  # noqa: E402
     _render_template,
     _replace_metadata,
     _replace_section_body,
+    _refresh_ticket_list,
     _require_text,
+    _restore_ticket_list,
+    _ticket_list_snapshot,
     _ticket_numbers,
     _ticket_path,
     _validate_plan_document,
@@ -212,11 +215,14 @@ def _refresh_milestone_tickets(root: Path, version: str) -> Path:
 
 
 def _commit_milestone(root: Path, version: str, path: Path, old_text: str, new_text: str) -> None:
-    _write_atomic(path, new_text)
+    list_snapshot = _ticket_list_snapshot(root)
     try:
+        _write_atomic(path, new_text)
         _validate_milestone(root, version)
+        _refresh_ticket_list(root)
     except BaseException:
         _write_atomic(path, old_text)
+        _restore_ticket_list(root, list_snapshot)
         raise
 
 
@@ -249,10 +255,13 @@ def new_milestone(
         )
         _reject_placeholder_tokens(text, "MILESTONE.md", skill="milestone")
         directory.mkdir(parents=True, exist_ok=False)
+        list_snapshot = _ticket_list_snapshot(root)
         try:
             _write_atomic(directory / "MILESTONE.md", text)
             _validate_milestone(root, version)
+            _refresh_ticket_list(root)
         except BaseException:
+            _restore_ticket_list(root, list_snapshot)
             shutil.rmtree(directory, ignore_errors=True)
             raise
         return directory / "MILESTONE.md"
@@ -367,6 +376,7 @@ def _commit_milestone_release(
         (ticket_path, old_ticket_text)
         for _number, ticket_path, old_ticket_text, _new_ticket_text in changes
     ]
+    list_snapshot = _ticket_list_snapshot(root)
     try:
         for _number, ticket_path, _old_ticket_text, new_ticket_text in changes:
             _write_atomic(ticket_path, new_ticket_text)
@@ -374,9 +384,11 @@ def _commit_milestone_release(
         _validate_milestone(root, version)
         for number, _ticket_path, _old_ticket_text, _new_ticket_text in changes:
             _validate_ticket(root, number)
+        _refresh_ticket_list(root)
     except BaseException:
         for snapshot_path, snapshot_text in reversed(snapshots):
             _write_atomic(snapshot_path, snapshot_text)
+        _restore_ticket_list(root, list_snapshot)
         raise
 
 

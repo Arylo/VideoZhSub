@@ -247,6 +247,98 @@ class MilestoneCLITest(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), text)
         self.assertClean()
 
+    def test_release_refreshes_ticket_list_and_rolls_back_on_list_failure(self):
+        ref = self._ready_ticket("待发布")
+        self._begin_version()
+        list_path = self.root / "docs/tickets/README.md"
+        before_list = list_path.read_text(encoding="utf-8")
+        self.assertIn("## 未发布里程碑\n\n### v0.2.0\n\n| 工单 |", before_list)
+        self.assertIn(
+            f"| [{ref}]({ref}/TICKET.md) | Ready to Release | v0.2.0 | "
+            f"[PLAN-1]({ref}/plan/PLAN-1.md) | 待发布 |",
+            before_list,
+        )
+        ticket_path = self.root / "docs/tickets" / ref / "TICKET.md"
+        before_ticket = ticket_path.read_text(encoding="utf-8")
+        with mock.patch.object(
+            milestone_cli,
+            "_refresh_ticket_list",
+            side_effect=milestone_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(milestone_cli.TicketError, "列表刷新失败"):
+                milestone_cli.change_milestone_status(
+                    self.root, "v0.2.0", "Released", "发布验证通过", "manual"
+                )
+        self.assertEqual(list_path.read_text(encoding="utf-8"), before_list)
+        self.assertEqual(ticket_path.read_text(encoding="utf-8"), before_ticket)
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+        self.assertClean()
+
+        milestone_cli.change_milestone_status(
+            self.root, "v0.2.0", "Released", "发布验证通过", "manual"
+        )
+        after_list = list_path.read_text(encoding="utf-8")
+        self.assertIn("## 未发布里程碑\n\n无。\n", after_list)
+        self.assertIn("## 已发布里程碑\n\n### v0.2.0\n\n| 工单 |", after_list)
+        self.assertIn(
+            f"| [{ref}]({ref}/TICKET.md) | Done | v0.2.0 | "
+            f"[PLAN-1]({ref}/plan/PLAN-1.md) | 待发布 |",
+            after_list,
+        )
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+        self.assertClean()
+
+    def test_milestone_writes_refresh_ticket_list_and_roll_back_on_list_failure(self):
+        list_path = self.root / "docs/tickets/README.md"
+        self.assertIn(
+            "## 未发布里程碑\n\n### v0.2.0\n\n无。",
+            list_path.read_text(encoding="utf-8"),
+        )
+        with mock.patch.object(
+            milestone_cli,
+            "_refresh_ticket_list",
+            side_effect=milestone_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(milestone_cli.TicketError, "列表刷新失败"):
+                milestone_cli.new_milestone(self.root, "v0.3.0", "manual")
+        self.assertFalse((self.root / "docs/milestones/v0.3.0").exists())
+        self.assertIn(
+            "## 未发布里程碑\n\n### v0.2.0\n\n无。\n",
+            list_path.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+
+        with mock.patch.object(
+            milestone_cli,
+            "_refresh_ticket_list",
+            side_effect=milestone_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(milestone_cli.TicketError, "列表刷新失败"):
+                milestone_cli.change_milestone_status(
+                    self.root, "v0.2.0", "In-progress", "开始版本", "manual"
+                )
+        self.assertNotIn("In-progress", self._milestone_text())
+        self.assertIn(
+            "## 未发布里程碑\n\n### v0.2.0\n\n无。\n",
+            list_path.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+        self.assertClean()
+
+        milestone_cli.new_milestone(self.root, "v0.3.0", "manual")
+        self.assertIn(
+            "## 未发布里程碑\n\n"
+            "### v0.2.0\n\n无。\n\n"
+            "### v0.3.0\n\n无。\n",
+            list_path.read_text(encoding="utf-8"),
+        )
+        milestone_cli.change_milestone_status(
+            self.root, "v0.2.0", "In-progress", "开始版本", "manual"
+        )
+        self.assertIn("In-progress", self._milestone_text())
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+        self.assertClean()
+
     def test_release_restores_every_file_when_validation_fails(self):
         first = self._ready_ticket("待发布甲")
         second = self._ready_ticket("待发布乙")

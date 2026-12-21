@@ -24,6 +24,7 @@ python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progr
 ```
 
 - `new` 初始状态为 `ToDo`、当前计划 `无`，不要求先有计划；目录或记录已存在时报错。
+- `new`、`plan` 与状态流转会同时刷新 `docs/tickets/README.md` 的里程碑分组与工单行；刷新失败时本次写入回滚。
 - 状态只用 `ToDo`、`In-progress`、`Released`，向前只能一步，可退任一前态；必须写明 `--content`。进入非 `ToDo` 状态前必须有当前计划；进入 `Released` 前确认当前计划的发布条件已满足并把依据写入 `--content`。
 - 进入 `Released` 前把根目录 `CHANGELOG.md` 中对应版本条目定稿；进入后该条目不再修改，回退里程碑也不恢复修改权。
 - `--to Released` 要求该版本所有工单为 `Ready to Release` 或 `Done`。CLI 把 `Ready to Release` 逐个转为 `Done`、写入发布依据与状态评论，再写入里程碑；`Done` 不动；有未就绪工单时拒绝且不写入任何文件。

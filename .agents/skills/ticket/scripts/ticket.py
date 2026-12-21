@@ -17,6 +17,7 @@ from milestone import _refresh_milestone_tickets  # noqa: E402
 from ticket_core import (  # noqa: E402
     PLAN_SECTIONS,
     STATUSES,
+    TICKET_LIST_NAME,
     TICKET_RE,
     TICKET_SECTIONS,
     TicketError,
@@ -35,9 +36,13 @@ from ticket_core import (  # noqa: E402
     _render_template,
     _reject_placeholder_tokens,
     _replace_metadata,
+    _refresh_ticket_list,
     _require_text,
+    _restore_ticket_list,
     _split_scope,
     _ticket_dir,
+    _ticket_list_markdown,
+    _ticket_list_snapshot,
     _ticket_numbers,
     _ticket_path,
     _ticket_rel,
@@ -61,15 +66,20 @@ def check_tree(root: Path) -> list[str]:
         return ["docs/tickets: 目录不存在"]
     if not (base / "AGENTS.md").is_file():
         errors.append("docs/tickets/AGENTS.md: 文件不存在")
+    list_path = base / TICKET_LIST_NAME
+    if not list_path.is_file():
+        errors.append(f"docs/tickets/{TICKET_LIST_NAME}: 文件不存在")
     numbers: list[int] = []
     for entry in sorted(base.iterdir()):
-        if entry.name == "AGENTS.md":
+        if entry.name in {"AGENTS.md", TICKET_LIST_NAME}:
             if not entry.is_file():
-                errors.append("docs/tickets/AGENTS.md: 必须是文件")
+                errors.append(f"docs/tickets/{entry.name}: 必须是文件")
             continue
         match = TICKET_RE.fullmatch(entry.name)
         if not match or not entry.is_dir():
-            errors.append(f"docs/tickets/{entry.name}: 只允许 AGENTS.md 与 VZS-N/ 目录")
+            errors.append(
+                f"docs/tickets/{entry.name}: 只允许 AGENTS.md、{TICKET_LIST_NAME} 与 VZS-N/ 目录"
+            )
             continue
         numbers.append(int(match.group(1)))
     numbers.sort()
@@ -82,15 +92,27 @@ def check_tree(root: Path) -> list[str]:
             errors.append(f"{_ticket_rel(number)}: {exc}")
         except (OSError, ValueError) as exc:
             errors.append(f"{_ticket_rel(number)}: {exc}")
+    if list_path.is_file():
+        try:
+            expected = _ticket_list_markdown(root)
+        except (TicketError, OSError, ValueError):
+            expected = None
+        if expected is not None and _read(list_path) != expected:
+            errors.append(
+                f"docs/tickets/{TICKET_LIST_NAME}: 工单列表与工单不一致，请运行 ticket.py sync 重建"
+            )
     return errors
 
 
 def _commit_ticket(root: Path, number: int, path: Path, old_text: str, new_text: str) -> None:
+    list_snapshot = _ticket_list_snapshot(root)
     _write_atomic(path, new_text)
     try:
         _validate_ticket(root, number)
+        _refresh_ticket_list(root)
     except BaseException:
         _write_atomic(path, old_text)
+        _restore_ticket_list(root, list_snapshot)
         raise
 
 
@@ -156,14 +178,21 @@ def new_ticket(
             },
         )
         _reject_placeholder_tokens(text, "TICKET.md")
+        version_name = _version_name(version_field)
+        milestone_path = _milestone_path(root, version_name) if version_name is not None else None
+        milestone_snapshot = _read(milestone_path) if milestone_path is not None else None
+        list_snapshot = _ticket_list_snapshot(root)
         directory.mkdir(parents=False, exist_ok=False)
         try:
             _write_atomic(directory / "TICKET.md", text)
             _validate_ticket(root, number)
-            version_name = _version_name(version_field)
             if version_name is not None:
                 _refresh_milestone_tickets(root, version_name)
+            _refresh_ticket_list(root)
         except BaseException:
+            if milestone_path is not None and milestone_snapshot is not None:
+                _write_atomic(milestone_path, milestone_snapshot)
+            _restore_ticket_list(root, list_snapshot)
             shutil.rmtree(directory, ignore_errors=True)
             raise
         return directory / "TICKET.md"
@@ -309,6 +338,7 @@ def change_version(root: Path, ref: str | int, target: str, content: str, source
             version_name: _read(_milestone_path(root, version_name))
             for version_name in milestone_versions
         }
+        list_snapshot = _ticket_list_snapshot(root)
         new_text = _replace_metadata(old_text, "目标版本", field)
         comment_text = (
             f"目标版本：\x60{_version_display(old_field)}\x60 → "
@@ -321,10 +351,12 @@ def change_version(root: Path, ref: str | int, target: str, content: str, source
             _validate_ticket(root, number)
             for version_name in milestone_versions:
                 _refresh_milestone_tickets(root, version_name)
+            _refresh_ticket_list(root)
         except BaseException:
             _write_atomic(path, old_text)
             for version_name, snapshot in snapshots.items():
                 _write_atomic(_milestone_path(root, version_name), snapshot)
+            _restore_ticket_list(root, list_snapshot)
             raise
         return path
 
@@ -352,26 +384,18 @@ def revise_ticket(root: Path, ref: str | int, body: str, content: str, source: s
 
 
 def list_tickets(root: Path) -> str:
+    return _ticket_list_markdown(root)
+
+
+def sync_ticket_list(root: Path) -> Path:
     root = Path(root)
-    lines = [
-        "| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for number in _ticket_numbers(root):
-        path = _ticket_path(root, number)
-        text = _read(path)
-        first = text.splitlines()[0] if text else ""
-        match = re.match(r"^# VZS-[1-9]\d* (.+)$", first)
-        title = match.group(1) if match else ""
-        status = _metadata(text, "状态")
-        version = _version_display(_metadata(text, "目标版本"))
-        plan = _current_plan(_metadata(text, "当前计划"))
-        plan_text = "无" if plan is None else f"[PLAN-{plan}](VZS-{number}/plan/PLAN-{plan}.md)"
-        title = title.replace("|", "\\|")
-        lines.append(
-            f"| [VZS-{number}](VZS-{number}/TICKET.md) | {status} | {version} | {plan_text} | {title} |"
-        )
-    return "\n".join(lines) + "\n"
+    base = root / "docs" / "tickets"
+    if not base.is_dir():
+        raise TicketError("docs/tickets: 目录不存在")
+    with _locked(root):
+        for number in _ticket_numbers(root):
+            _validate_ticket(root, number)
+        return _refresh_ticket_list(root)
 
 def _read_argument(value: str) -> str:
     if value == "-":
@@ -427,6 +451,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("check", help="只读校验全部工单")
     commands.add_parser("list", help="只读列出工单")
+    commands.add_parser("sync", help="重建工单列表文件")
     return parser
 
 
@@ -468,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "list":
             sys.stdout.write(list_tickets(ROOT))
+            return 0
+        if args.command == "sync":
+            print(sync_ticket_list(ROOT).relative_to(ROOT))
             return 0
         errors = check_tree(ROOT)
         if errors:

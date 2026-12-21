@@ -12,9 +12,12 @@ description: 在 VideoZhSub 创建或变更工单、计划、评论或状态时�
 ```sh
 python .agents/skills/ticket/scripts/ticket.py check
 python .agents/skills/ticket/scripts/ticket.py list
+python .agents/skills/ticket/scripts/ticket.py sync
 ```
 
-`check` 只读校验全部工单，有错误时退出码为 1；`list` 输出工单、状态、目标版本、当前计划和标题。
+`check` 只读校验全部工单以及 `docs/tickets/README.md` 工单列表是否与工单一致，有错误时退出码为 1；`list` 输出与列表文件相同的分组列表（工单、状态、目标版本、当前计划与标题）；`sync` 从各工单正文重建工单列表。
+
+`docs/tickets/README.md` 是全量工单列表，内容与 `list` 的输出一致。列表按未发布里程碑、未分类、已发布里程碑的顺序分组，未发布与已发布里程碑各自按版本号升序列出全部里程碑，每个里程碑单独成组（没有工单时组内写 `无。`）。不手改该文件；通过 CLI 创建、计划、评论、状态、版本和修订，或通过 milestone CLI 新建里程碑、新增计划、状态流转，都会自动刷新它；刷新失败时该次写入回滚。
 
 ## 新建工单
 

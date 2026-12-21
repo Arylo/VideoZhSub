@@ -17,7 +17,7 @@ ls:
   videosub-cf/migrations/*:
     .dir: exists:0
   docs/tickets:
-    .md: regex:AGENTS
+    .md: regex:(AGENTS|README)
     .: exists:0
     .*: exists:0
   docs/tickets/*:

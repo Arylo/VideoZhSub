@@ -80,6 +80,7 @@ class TicketCLITest(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "docs/tickets").mkdir(parents=True)
         (self.root / "docs/tickets/AGENTS.md").write_text("# tickets\n", encoding="utf-8")
+        ticket_cli.sync_ticket_list(self.root)
         (self.root / "docs/milestones").mkdir(parents=True)
         (self.root / "docs/milestones/AGENTS.md").write_text("# milestones\n", encoding="utf-8")
         self._git("init", "-q")
@@ -107,6 +108,9 @@ class TicketCLITest(unittest.TestCase):
 
     def _milestone_text(self):
         return (self.root / "docs/milestones/v0.2.0/MILESTONE.md").read_text(encoding="utf-8")
+
+    def _ticket_list_text(self):
+        return (self.root / "docs/tickets/README.md").read_text(encoding="utf-8")
 
     def assertClean(self):
         self.assertEqual(ticket_cli.check_tree(self.root), [])
@@ -281,6 +285,175 @@ class TicketCLITest(unittest.TestCase):
             ticket_cli.new_ticket(self.root, f"工单{number}", BODY, "manual")
         self.assertEqual(ticket_cli.check_tree(self.root), [])
 
+    def test_ticket_list_tracks_ticket_changes(self):
+        ticket_cli.new_ticket(self.root, "首个工单", BODY, "manual")
+        self.assertEqual(
+            self._ticket_list_text(),
+            "# 工单列表\n\n"
+            "## 未发布里程碑\n\n"
+            "### v0.2.0\n\n"
+            "无。\n\n"
+            "## 未分类\n\n"
+            "| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| [VZS-1](VZS-1/TICKET.md) | ToDo | 未排期 | 无 | 首个工单 |\n\n"
+            "## 已发布里程碑\n\n"
+            "无。\n",
+        )
+        self.assertEqual(ticket_cli.list_tickets(self.root), self._ticket_list_text())
+
+        ticket_cli.new_ticket(self.root, "第二个", BODY, "manual")
+        self.assertIn(
+            "| [VZS-2](VZS-2/TICKET.md) | ToDo | 未排期 | 无 | 第二个 |",
+            self._ticket_list_text(),
+        )
+
+        ticket_cli.add_plan(self.root, "VZS-1", "第一版方案", PLAN_BODY, "manual")
+        self.assertIn(
+            "| [VZS-1](VZS-1/TICKET.md) | ToDo | 未排期 | [PLAN-1](VZS-1/plan/PLAN-1.md) | 首个工单 |",
+            self._ticket_list_text(),
+        )
+
+        ticket_cli.change_status(self.root, "VZS-1", "Ready to Dev", "计划已确认", "manual")
+        self.assertIn(
+            "| [VZS-1](VZS-1/TICKET.md) | Ready to Dev | 未排期 | [PLAN-1](VZS-1/plan/PLAN-1.md) | 首个工单 |",
+            self._ticket_list_text(),
+        )
+
+        ticket_cli.change_version(self.root, "VZS-1", "v0.2.0", "纳入版本", "manual")
+        text = self._ticket_list_text()
+        self.assertIn(
+            "## 未发布里程碑\n\n### v0.2.0\n\n| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| [VZS-1](VZS-1/TICKET.md) | Ready to Dev | v0.2.0 | "
+            "[PLAN-1](VZS-1/plan/PLAN-1.md) | 首个工单 |\n",
+            text,
+        )
+        self.assertLess(text.index("### v0.2.0"), text.index("## 未分类"))
+        self.assertLess(text.index("| [VZS-2]"), text.index("## 已发布里程碑"))
+
+        revised = BODY.replace("原始背景", "修订后的背景")
+        ticket_cli.revise_ticket(self.root, "VZS-1", revised, "补充新事实", "manual")
+        self.assertIn(
+            "| [VZS-1](VZS-1/TICKET.md) | Ready to Dev | v0.2.0 | [PLAN-1](VZS-1/plan/PLAN-1.md) | 首个工单 |",
+            self._ticket_list_text(),
+        )
+        self.assertEqual(ticket_cli.list_tickets(self.root), self._ticket_list_text())
+        self.assertClean()
+
+    def test_ticket_list_groups_by_release_state(self):
+        ticket_cli.new_ticket(
+            self.root, "未发布版本", BODY, "manual", target_version="v0.2.0"
+        )
+        ticket_cli.new_ticket(self.root, "未分类", BODY, "manual")
+        text = self._ticket_list_text()
+        self.assertLess(text.index("## 未发布里程碑"), text.index("## 未分类"))
+        self.assertLess(text.index("## 未分类"), text.index("## 已发布里程碑"))
+        self.assertIn(
+            "## 未发布里程碑\n\n### v0.2.0\n\n| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |\n",
+            text,
+        )
+        self.assertIn("| [VZS-1](VZS-1/TICKET.md) | ToDo | v0.2.0 | 无 | 未发布版本 |", text)
+        self.assertIn("| [VZS-2](VZS-2/TICKET.md) | ToDo | 未排期 | 无 | 未分类 |", text)
+        self.assertLess(text.index("| [VZS-1]"), text.index("## 未分类"))
+        self.assertTrue(text.endswith("## 已发布里程碑\n\n无。\n"))
+
+        milestone_path = self.root / "docs/milestones/v0.2.0/MILESTONE.md"
+        milestone_path.write_text(
+            milestone_path.read_text(encoding="utf-8").replace(
+                "- 状态：ToDo", "- 状态：Released"
+            ),
+            encoding="utf-8",
+        )
+        ticket_cli.sync_ticket_list(self.root)
+        text = self._ticket_list_text()
+        self.assertIn("## 未发布里程碑\n\n无。\n", text)
+        self.assertIn("## 已发布里程碑\n\n### v0.2.0\n\n| 工单 |", text)
+        self.assertLess(text.index("| [VZS-2]"), text.index("### v0.2.0"))
+        self.assertLess(text.index("## 未分类"), text.index("## 已发布里程碑"))
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+
+    def test_check_reports_stale_or_missing_ticket_list_and_sync_rebuilds(self):
+        ticket_cli.new_ticket(self.root, "一号", BODY, "manual")
+        ticket_cli.new_ticket(self.root, "二号", BODY, "manual")
+        list_path = self.root / "docs/tickets/README.md"
+        expected = list_path.read_text(encoding="utf-8")
+
+        list_path.write_text(expected.replace("二号", "被手改"), encoding="utf-8")
+        errors = ticket_cli.check_tree(self.root)
+        self.assertTrue(any("工单列表与工单不一致" in error for error in errors), errors)
+        self.assertEqual(ticket_cli.sync_ticket_list(self.root), list_path)
+        self.assertEqual(list_path.read_text(encoding="utf-8"), expected)
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+
+        list_path.unlink()
+        errors = ticket_cli.check_tree(self.root)
+        self.assertTrue(
+            any("docs/tickets/README.md: 文件不存在" in error for error in errors), errors
+        )
+        ticket_cli.sync_ticket_list(self.root)
+        self.assertEqual(ticket_cli.check_tree(self.root), [])
+
+        stray = self.root / "docs/tickets/LIST.md"
+        stray.write_text("# 工单列表\n", encoding="utf-8")
+        errors = ticket_cli.check_tree(self.root)
+        self.assertTrue(
+            any("只允许 AGENTS.md、README.md 与 VZS-N/ 目录" in error for error in errors),
+            errors,
+        )
+        stray.unlink()
+
+    def test_new_ticket_rolls_back_list_and_milestone_when_list_refresh_fails(self):
+        list_before = self._ticket_list_text()
+        milestone_before = self._milestone_text()
+        with mock.patch.object(
+            ticket_cli,
+            "_refresh_ticket_list",
+            side_effect=ticket_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(ticket_cli.TicketError, "列表刷新失败"):
+                ticket_cli.new_ticket(
+                    self.root, "回滚测试", BODY, "manual", target_version="v0.2.0"
+                )
+        self.assertFalse((self.root / "docs/tickets/VZS-1").exists())
+        self.assertEqual(self._ticket_list_text(), list_before)
+        self.assertEqual(self._milestone_text(), milestone_before)
+        self.assertClean()
+
+    def test_status_transition_rolls_back_when_list_refresh_fails(self):
+        ticket_cli.new_ticket(self.root, "回滚状态", BODY, "manual")
+        ticket_cli.add_plan(self.root, "VZS-1", "计划", PLAN_BODY, "manual")
+        path = self.root / "docs/tickets/VZS-1/TICKET.md"
+        ticket_before = path.read_text(encoding="utf-8")
+        list_before = self._ticket_list_text()
+        with mock.patch.object(
+            ticket_cli,
+            "_refresh_ticket_list",
+            side_effect=ticket_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(ticket_cli.TicketError, "列表刷新失败"):
+                ticket_cli.change_status(self.root, "VZS-1", "Ready to Dev", "开始", "manual")
+        self.assertEqual(path.read_text(encoding="utf-8"), ticket_before)
+        self.assertEqual(self._ticket_list_text(), list_before)
+        self.assertClean()
+
+    def test_version_change_rolls_back_when_list_refresh_fails(self):
+        ticket_cli.new_ticket(self.root, "版本回滚", BODY, "manual")
+        ticket_before = self._ticket_text()
+        milestone_before = self._milestone_text()
+        list_before = self._ticket_list_text()
+        with mock.patch.object(
+            ticket_cli,
+            "_refresh_ticket_list",
+            side_effect=ticket_cli.TicketError("列表刷新失败"),
+        ):
+            with self.assertRaisesRegex(ticket_cli.TicketError, "列表刷新失败"):
+                ticket_cli.change_version(self.root, "VZS-1", "v0.2.0", "纳入版本", "manual")
+        self.assertEqual(self._ticket_text(), ticket_before)
+        self.assertEqual(self._milestone_text(), milestone_before)
+        self.assertEqual(self._ticket_list_text(), list_before)
+        self.assertClean()
+
     def test_check_reports_current_plan_mismatch(self):
         ticket_cli.new_ticket(self.root, "计划一致性", BODY, "manual")
         ticket_cli.add_plan(self.root, "VZS-1", "第一版方案", PLAN_BODY, "manual")
@@ -347,6 +520,7 @@ class TicketCLITest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("check", result.stdout)
         self.assertIn("list", result.stdout)
+        self.assertIn("sync", result.stdout)
         self.assertNotIn("milestone", result.stdout)
 
 

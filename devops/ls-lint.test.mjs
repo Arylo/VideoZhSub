@@ -75,6 +75,7 @@ test("ticket and milestone naming rules", () => {
     mkdirSync(join(docsFixture, remote), { recursive: true });
     for (const path of [
       "docs/tickets/AGENTS.md",
+      "docs/tickets/README.md",
       "docs/tickets/VZS-1/",
       "docs/tickets/VZS-1/TICKET.md",
       "docs/tickets/VZS-12/plan/PLAN-1.md",
@@ -86,7 +87,6 @@ test("ticket and milestone naming rules", () => {
     ])
       check(path, true, docsFixture);
     for (const path of [
-      "docs/tickets/README.md",
       "docs/tickets/TICKET.md",
       "docs/tickets/AGENTS",
       "docs/tickets/README.txt",
