@@ -52,7 +52,7 @@ python cli/check_engines.py --engines hy_mt,galtransl  :: 只测指定模型
 新装这些模型仍为 `pending`，目前不能靠此命令升为 `ok`；`verify` 的角色覆盖也不是加载体检。
 其中 NLLB 的 `pending` 会被排除于自动翻译候选；其它角色的现有选择和 `require_roles()` 仍按 catalog 与文件解析，
 尚非六角色统一 DB 状态门禁。
-既有且文件未变的 `ok` 保留，并不表示新版补验过所有角色。状态与升级影响见 [模型清单](models.md#本机状态与体检)和 [升级说明](upgrade.md#本机模型状态升级)。
+既有且文件未变的 `ok` 保留，并不表示新版补验过所有角色。状态与升级影响见 [模型清单](models.md#本机状态与体检)。
 
 集数多的时候不用全开：`--engines galtransl,hy_mt,qwen3` 只跑这几个
 （主流程默认仅选模型表里 `status=ok` 且路径非空的翻译引擎；这与体检候选范围不同）。

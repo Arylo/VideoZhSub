@@ -1,8 +1,8 @@
 # VZS-1 清理 0004 迁移保留的旧备份表
 
-- 状态：ToDo
-- 目标版本：未排期
-- 当前计划：无
+- 状态：In-progress
+- 目标版本：[v0.2.0](../../milestones/v0.2.0/MILESTONE.md)
+- 当前计划：[PLAN-3](plan/PLAN-3.md)
 
 ## 背景
 
@@ -65,3 +65,45 @@ VZS-1 尚未确认在 v0.2.0 完成，目标版本改为未排期；对应版本
 更新工单正文。
 
 明确“0004”指 videosub/migrations/0004_sync.sql，并在背景与关联区补充迁移文件链接。
+
+### deepseek-flash@DSH 2026-12-22T22:56:32+08:00
+
+基于 intergration/v0.2.0@3028b7（tree 08ad30）
+
+目标版本：`未排期` → `v0.2.0`。
+
+VZS-1 属于 v0.2.0 里程碑范围，按里程碑计划排入该版本。
+
+### deepseek-flash@DSH 2026-12-22T22:56:32+08:00
+
+基于 intergration/v0.2.0@3028b7（tree 08ad30）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@DSH 2026-12-22T22:56:32+08:00
+
+基于 intergration/v0.2.0@3028b7（tree 08ad30）
+
+状态流转：`ToDo` → `Ready to Dev`。
+
+PLAN-1 已写入，方案与待确认事项待用户审阅；确认计划后再等待明确的开始指令。
+
+### deepseek-flash@DSH 2026-12-22T22:58:48+08:00
+
+基于 intergration/v0.2.0@3028b7（tree 08ad30）
+
+状态流转：`Ready to Dev` → `In-progress`。
+
+用户已确认 PLAN-1 并指示开始实现；切出 feature 分支按计划实现 0006 迁移、更新升级说明与测试。
+
+### deepseek-flash@DSH 2026-12-22T23:06:16+08:00
+
+基于 feature/vzs-1-drop-0004-backups@3028b7（tree 08ad30）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-22T23:07:39+08:00
+
+基于 feature/vzs-1-drop-0004-backups@3028b7（tree 08ad30）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。

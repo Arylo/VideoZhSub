@@ -12,6 +12,8 @@
 
 
 
+
+- [VZS-1](../../tickets/VZS-1/TICKET.md)：清理 0004 迁移保留的旧备份表
 - [VZS-23](../../tickets/VZS-23/TICKET.md)：工单评论同时记录 Agent 名与模型名
 
 ## Comments
