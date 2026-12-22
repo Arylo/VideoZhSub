@@ -25,7 +25,7 @@ python .agents/skills/ticket/scripts/ticket.py sync
 
 ```sh
 python .agents/skills/ticket/scripts/ticket.py new --title "标题" --body-file ticket-body.md \
-  --target-version v0.2.0 --comment "创建依据" --source manual
+  --target-version v0.2.0 --comment "创建依据" --source manual --agent manual
 ```
 
 - 省略 `--target-version` 即 `未排期`；写了版本则必须已存在且有当前计划的 `docs/milestones/vX.Y.Z/MILESTONE.md`。
@@ -38,7 +38,7 @@ python .agents/skills/ticket/scripts/ticket.py new --title "标题" --body-file 
 
 ```sh
 python .agents/skills/ticket/scripts/ticket.py plan VZS-1 --title "标题" \
-  --body-file plan-body.md --source manual
+  --body-file plan-body.md --source manual --agent manual
 ```
 
 CLI 分配下一个 `PLAN-N`，填写制定时间、Git 基线、工作区与替代计划，更新「当前计划」，并追加评论。实质修订新增下一号并保留旧计划；不要在旧计划上覆盖改写。
@@ -46,10 +46,10 @@ CLI 分配下一个 `PLAN-N`，填写制定时间、Git 基线、工作区与替
 ## 评论、状态、版本与正文
 
 ```sh
-python .agents/skills/ticket/scripts/ticket.py comment VZS-1 --text "补充内容" --source manual
-python .agents/skills/ticket/scripts/ticket.py status VZS-1 --to "Ready to Dev" --content "流转依据" --source manual
-python .agents/skills/ticket/scripts/ticket.py version VZS-1 v0.2.0 --content "调整依据" --source manual
-python .agents/skills/ticket/scripts/ticket.py revise VZS-1 --body-file ticket-body.md --content "修订说明" --source manual
+python .agents/skills/ticket/scripts/ticket.py comment VZS-1 --text "补充内容" --source manual --agent manual
+python .agents/skills/ticket/scripts/ticket.py status VZS-1 --to "Ready to Dev" --content "流转依据" --source manual --agent manual
+python .agents/skills/ticket/scripts/ticket.py version VZS-1 v0.2.0 --content "调整依据" --source manual --agent manual
+python .agents/skills/ticket/scripts/ticket.py revise VZS-1 --body-file ticket-body.md --content "修订说明" --source manual --agent manual
 ```
 
 - `comment` 也接受 `--file 评论文件`。
@@ -60,7 +60,12 @@ python .agents/skills/ticket/scripts/ticket.py revise VZS-1 --body-file ticket-b
 
 ## 记录规则
 
-`--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名，也不要自己缩写或沿用别处旧名字。用 pi agent 跑时模型名取环境变量 `PI_MODEL`（如 `--source "$PI_MODEL"`）。
+`--source` 与 `--agent` 都必填，分别是评论头 `### {来源}@{Agent} {时间}` 中 `@` 左侧的来源与右侧的 Agent 名：
+
+- `--source`：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名，也不要自己缩写或沿用别处旧名字。用 pi agent 跑时模型名取环境变量 `PI_MODEL`（如 `--source "$PI_MODEL"`）。
+- `--agent`：写当前运行环境标识的 Agent 名：DSH 写 `DSH`，pi agent 写 `Pi`，Codex 写 `Codex`，Claude Code 写 `Claude`；不随会话或子 Agent 名称变化；由调用方每次写入时显式传入，不自动探测、不设默认值，也不写角色名或工具名。非 AI 操作两者都写 `manual`，评论头为 `### manual@manual {时间}`。
+- 两个参数都必须是单个非空标识符：去首尾空白后不能为空，不能含空白字符或 `@`。`--agent` 缺失时由 argparse 报错并以退出码 2 结束，不写入；参数值非法时报错退出，也不写入。
+- 历史评论头 `### {来源} {时间}` 保持原样、不回填 Agent 名，仍通过 `check`；新追加的评论一律使用带 `@Agent` 的格式。
 
 CLI 自动记录带时区的当前时间与 `branch@commit（tree SHA）`，commit 与 tree SHA 均取 6 位，并把这些信息随评论追加。无法取得信息或校验失败时不要手写伪造，先处理原因。
 

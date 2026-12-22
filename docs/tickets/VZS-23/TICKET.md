@@ -1,8 +1,8 @@
 # VZS-23 工单评论同时记录 Agent 名与模型名
 
-- 状态：ToDo
-- 目标版本：未排期
-- 当前计划：无
+- 状态：Ready to Release
+- 目标版本：[v0.2.0](../../milestones/v0.2.0/MILESTONE.md)
+- 当前计划：[PLAN-3](plan/PLAN-3.md)
 
 ## 背景
 
@@ -45,3 +45,53 @@
 基于 develop@8f7786（tree be2dd9）
 
 按用户 2026-12-21 需求建单：「工单的评论, 除了模型名, 还要加上agent 名」。当前只记录需求，未制定计划，目标版本未排期。
+
+### deepseek-flash 2026-12-22T22:22:06+08:00
+
+基于 intergration/v0.2.0@0cef31（tree 51f8f5）
+
+目标版本：`未排期` → `v0.2.0`。
+
+纳入 v0.2.0：按里程碑计划 v0.2.0 的范围与第一批安排，VZS-23 修改 ticket、milestone 两个 CLI 的脚本、测试与说明。
+
+### deepseek-flash 2026-12-22T22:22:32+08:00
+
+基于 intergration/v0.2.0@0cef31（tree 51f8f5）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash 2026-12-22T22:22:34+08:00
+
+基于 intergration/v0.2.0@0cef31（tree 51f8f5）
+
+状态流转：`ToDo` → `Ready to Dev`。
+
+PLAN-1 已写入：评论头改为 ### Agent (模型) 时间，ticket 与 milestone 写命令必填 --agent，缺失报错不写入，历史评论兼容不改写。
+
+### deepseek-flash 2026-12-22T22:26:53+08:00
+
+基于 intergration/v0.2.0@0cef31（tree 51f8f5）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash 2026-12-22T22:31:17+08:00
+
+基于 intergration/v0.2.0@0cef31（tree 51f8f5）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-22T22:46:05+08:00
+
+基于 feature/vzs-23-comment-agent@0cef31（tree 51f8f5）
+
+状态流转：`Ready to Dev` → `In-progress`。
+
+进入开发：按 PLAN-3 在 feature/vzs-23-comment-agent 分支实施来源@Agent 评论头与必填 --agent。
+
+### deepseek-flash@DSH 2026-12-22T22:46:05+08:00
+
+基于 feature/vzs-23-comment-agent@0cef31（tree 51f8f5）
+
+状态流转：`In-progress` → `Ready to Release`。
+
+开发与验证完成：评论头改为 来源@Agent 时间，ticket 六个写命令与 milestone 三个写命令的 --agent 必填，非法值报错不写入，兼容历史评论。同步更新规则、skill、模板与测试；compileall、ticket.py check、milestone.py check 通过，ticket 与 milestone 测试各 24 项通过。

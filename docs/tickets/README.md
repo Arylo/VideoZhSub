@@ -4,7 +4,9 @@
 
 ### v0.2.0
 
-无。
+| 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
+| --- | --- | --- | --- | --- |
+| [VZS-23](VZS-23/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-23/plan/PLAN-3.md) | 工单评论同时记录 Agent 名与模型名 |
 
 ## 未分类
 
@@ -32,7 +34,6 @@
 | [VZS-20](VZS-20/TICKET.md) | ToDo | 未排期 | 无 | CI/CD 支持打包 Windows 本地客户端 |
 | [VZS-21](VZS-21/TICKET.md) | ToDo | 未排期 | 无 | 增加 CometKiwi XL 与 CometKiwi XXL 打分模型 |
 | [VZS-22](VZS-22/TICKET.md) | ToDo | 未排期 | 无 | 接入 commitlint 校验提交信息 |
-| [VZS-23](VZS-23/TICKET.md) | ToDo | 未排期 | 无 | 工单评论同时记录 Agent 名与模型名 |
 | [VZS-24](VZS-24/TICKET.md) | ToDo | 未排期 | 无 | Python 接入 standard check 静态检查 |
 | [VZS-25](VZS-25/TICKET.md) | ToDo | 未排期 | 无 | Rust 接入 standard check 静态检查 |
 | [VZS-26](VZS-26/TICKET.md) | ToDo | 未排期 | 无 | 评估 Python 模型调用使用 NobodyWho |
