@@ -19,8 +19,8 @@ python .agents/skills/milestone/scripts/milestone.py list
 ## 建立与状态
 
 ```sh
-python .agents/skills/milestone/scripts/milestone.py new v0.3.0 --content "建立依据" --source manual
-python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progress --content "依据" --source manual
+python .agents/skills/milestone/scripts/milestone.py new v0.3.0 --content "建立依据" --source manual --agent manual
+python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progress --content "依据" --source manual --agent manual
 ```
 
 - `new` 初始状态为 `ToDo`、当前计划 `无`，不要求先有计划；目录或记录已存在时报错。
@@ -29,7 +29,9 @@ python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progr
 - 进入 `Released` 前把根目录 `CHANGELOG.md` 中对应版本条目定稿；进入后该条目不再修改，回退里程碑也不恢复修改权。
 - `--to Released` 要求该版本所有工单为 `Ready to Release` 或 `Done`。CLI 把 `Ready to Release` 逐个转为 `Done`、写入发布依据与状态评论，再写入里程碑；`Done` 不动；有未就绪工单时拒绝且不写入任何文件。
 - 已 `Released` 里程碑的工单必须全部 `Done`（`check` 校验）。之后不能新建工单或转入非 `Done` 工单，不能把 `Done` 退回或移出工单；确需调整先回退里程碑状态。回退不会自动回退工单。
-- `--source` 必填：AI 写当前实际模型名；不是 AI 的操作写 `manual`。不写角色名或工具名，也不要自己缩写或沿用别处旧名字。用 pi agent 跑时模型名取环境变量 `PI_MODEL`（如 `--source "$PI_MODEL"`）。
+- `--source` 与 `--agent` 都必填，评论头为 `### {来源}@{Agent} {时间}`：`--source` 写当前实际模型名（不是 AI 的操作写 `manual`，不写角色名或工具名，也不要自己缩写或沿用别处旧名字；用 pi agent 跑时模型名取环境变量 `PI_MODEL`，如 `--source "$PI_MODEL"`）；`--agent` 写当前运行环境标识的 Agent 名（DSH 写 `DSH`，pi agent 写 `Pi`，Codex 写 `Codex`，Claude Code 写 `Claude`；不随会话或子 Agent 名称变化；不自动探测、不设默认值，也不写角色名或工具名）。非 AI 操作两者都写 `manual`，评论头为 `### manual@manual {时间}`。
+- 这两个参数都必须是单个非空标识符：去首尾空白后不能为空，不能含空白字符或 `@`。`--agent` 缺失时由 argparse 报错并以退出码 2 结束，不写入；参数值非法时报错退出，也不写入。
+- 里程碑评论、发布联动写入工单的 Done 评论与工单 Comments 使用同一格式；历史评论头 `### {来源} {时间}` 保持原样、不回填 Agent 名，仍通过 `check`。
 
 ## 新增当前计划
 
@@ -37,7 +39,7 @@ python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progr
 
 ```sh
 python .agents/skills/milestone/scripts/milestone.py plan v0.3.0 --title "标题" \
-  --body-file plan-body.md --source manual
+  --body-file plan-body.md --source manual --agent manual
 ```
 
 CLI 分配下一个 `PLAN-N`，填写制定时间、Git 基线、工作区与替代计划，更新「当前计划」并追加评论。实质修订新增下一号并保留旧计划；不要覆盖改写旧计划。`--body-file -` 可从标准输入读取。已 `Released` 的里程碑不能新增计划，先回退状态。

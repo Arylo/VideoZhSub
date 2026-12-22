@@ -20,11 +20,13 @@ from ticket_core import (  # noqa: E402
     VERSION_RE,
     TicketError,
     _append_section_entry,
+    _clean_agent,
     _clean_source,
     _clean_title,
     _clean_version,
     _comment_markdown,
     _current_plan,
+    _has_comment_header,
     _locked,
     _metadata,
     _milestone_dir,
@@ -165,7 +167,7 @@ def _validate_milestone(root: Path, version: str) -> None:
         if unfinished:
             raise TicketError("Released 里程碑的工单必须全部为 Done：" + "、".join(unfinished))
     comments = sections["Comments"]
-    if not re.search(r"(?m)^### .+$", comments) or "\n基于 " not in comments:
+    if not _has_comment_header(comments):
         raise TicketError("Comments 缺少标准评论头")
 
 
@@ -230,11 +232,13 @@ def new_milestone(
     root: Path,
     version: str,
     source: str,
+    agent: str,
     content: str | None = None,
 ) -> Path:
     root = Path(root)
     version = _clean_version(version)
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content if content is not None else "创建里程碑。", "建立说明")
     with _locked(root):
         directory = _milestone_dir(root, version)
@@ -249,7 +253,7 @@ def new_milestone(
                 "<状态>": "ToDo",
                 "<当前计划>": "无",
                 "<工单>": _milestone_table(entries),
-                "<评论>": _comment_markdown(ctx, source, content).rstrip("\n"),
+                "<评论>": _comment_markdown(ctx, source, agent, content).rstrip("\n"),
             },
             skill="milestone",
         )
@@ -268,12 +272,13 @@ def new_milestone(
 
 
 def add_milestone_plan(
-    root: Path, version: str, title: str, body: str, source: str
+    root: Path, version: str, title: str, body: str, source: str, agent: str
 ) -> Path:
     root = Path(root)
     version = _clean_version(version)
     title = _clean_title(title)
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     sections = _plan_sections(body)
     with _locked(root):
         _validate_milestone(root, version)
@@ -315,7 +320,7 @@ def add_milestone_plan(
                 "变化与依据见新计划。"
             )
         new_text = _append_section_entry(
-            new_text, "Comments", _comment_markdown(ctx, source, comment)
+            new_text, "Comments", _comment_markdown(ctx, source, agent, comment)
         )
         _write_atomic(plan_path, plan_text)
         try:
@@ -335,7 +340,7 @@ def add_milestone_plan(
 
 
 def _prepare_release_ticket_changes(
-    root: Path, version: str, content: str, source: str, ctx: dict[str, str]
+    root: Path, version: str, content: str, source: str, agent: str, ctx: dict[str, str]
 ) -> list[tuple[int, Path, str, str]]:
     changes: list[tuple[int, Path, str, str]] = []
     blocked: list[str] = []
@@ -354,7 +359,7 @@ def _prepare_release_ticket_changes(
             f"发布依据：{content}"
         )
         new_text = _with_status_transition(
-            old_text, "Done", ticket_content, source, ctx
+            old_text, "Done", ticket_content, source, agent, ctx
         )
         changes.append((number, path, old_text, new_text))
     if blocked:
@@ -393,13 +398,14 @@ def _commit_milestone_release(
 
 
 def change_milestone_status(
-    root: Path, version: str, target: str, content: str, source: str
+    root: Path, version: str, target: str, content: str, source: str, agent: str
 ) -> Path:
     root = Path(root)
     version = _clean_version(version)
     if target not in MILESTONE_STATUSES:
         raise TicketError("里程碑状态必须是：" + "、".join(MILESTONE_STATUSES))
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content, "状态说明")
     with _locked(root):
         _validate_milestone(root, version)
@@ -422,7 +428,7 @@ def change_milestone_status(
         comment_content = content
         if target == "Released":
             ticket_changes = _prepare_release_ticket_changes(
-                root, version, content, source, ctx
+                root, version, content, source, agent, ctx
             )
             if ticket_changes:
                 numbers = "、".join(
@@ -435,7 +441,7 @@ def change_milestone_status(
         new_text = _append_section_entry(
             new_text,
             "Comments",
-            _comment_markdown(ctx, source, comment_text),
+            _comment_markdown(ctx, source, agent, comment_text),
         )
         if target == "Released":
             _commit_milestone_release(
@@ -503,18 +509,21 @@ def _build_parser() -> argparse.ArgumentParser:
     new_parser.add_argument("version")
     new_parser.add_argument("--content", help="建立说明；省略为内置文案")
     new_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    new_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     status_parser = commands.add_parser("status", help="切换里程碑状态并记录理由")
     status_parser.add_argument("version")
     status_parser.add_argument("--to", required=True, choices=MILESTONE_STATUSES)
     status_parser.add_argument("--content", required=True, help="流转依据")
     status_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    status_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     plan_parser = commands.add_parser("plan", help="追加当前计划，保留旧版")
     plan_parser.add_argument("version")
     plan_parser.add_argument("--title", required=True)
     plan_parser.add_argument("--body-file", required=True, help="六节正文文件；- 表示标准输入")
     plan_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    plan_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     sync_parser = commands.add_parser("sync", help="按工单目标版本重建工单清单")
     sync_parser.add_argument("version", nargs="?", help="缺省同步全部里程碑")
@@ -528,18 +537,21 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "new":
-            path = new_milestone(ROOT, args.version, args.source, args.content)
+            path = new_milestone(
+                ROOT, args.version, args.source, args.agent, args.content
+            )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "status":
             path = change_milestone_status(
-                ROOT, args.version, args.to, args.content, args.source
+                ROOT, args.version, args.to, args.content, args.source, args.agent
             )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "plan":
             path = add_milestone_plan(
-                ROOT, args.version, args.title, _read_argument(args.body_file), args.source
+                ROOT, args.version, args.title, _read_argument(args.body_file),
+                args.source, args.agent,
             )
             print(path.relative_to(ROOT))
             return 0

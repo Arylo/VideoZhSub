@@ -1,6 +1,6 @@
 # v0.2.0 里程碑
 
-- 状态：ToDo
+- 状态：In-progress
 - 当前计划：[PLAN-1](plan/PLAN-1.md)
 
 ## 工单
@@ -11,7 +11,8 @@
 
 
 
-无。
+
+- [VZS-23](../../tickets/VZS-23/TICKET.md)：工单评论同时记录 Agent 名与模型名
 
 ## Comments
 
@@ -26,3 +27,11 @@
 基于 develop@4d0434（tree 8c4012）
 
 新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@DSH 2026-12-22T22:46:05+08:00
+
+基于 feature/vzs-23-comment-agent@0cef31（tree 51f8f5）
+
+状态流转：`ToDo` → `In-progress`。
+
+开始 v0.2.0 开发：首批推进 VZS-23，其余工单按 PLAN-1 分批进行。

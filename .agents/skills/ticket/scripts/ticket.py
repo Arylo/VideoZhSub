@@ -22,6 +22,7 @@ from ticket_core import (  # noqa: E402
     TICKET_SECTIONS,
     TicketError,
     _append_comment,
+    _clean_agent,
     _clean_source,
     _clean_title,
     _comment_markdown,
@@ -133,12 +134,14 @@ def new_ticket(
     title: str,
     body: str,
     source: str,
+    agent: str,
     target_version: str | None = None,
     comment: str | None = None,
 ) -> Path:
     root = Path(root)
     title = _clean_title(title)
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     sections = _ticket_sections(body)
     version_field = _version_field(root, target_version)
     if comment is None:
@@ -174,7 +177,7 @@ def new_ticket(
                 "<不包含>": exclude,
                 "<验收标准>": sections["验收标准"],
                 "<关联>": sections["关联"],
-                "<评论>": _comment_markdown(ctx, source, comment).rstrip("\n"),
+                "<评论>": _comment_markdown(ctx, source, agent, comment).rstrip("\n"),
             },
         )
         _reject_placeholder_tokens(text, "TICKET.md")
@@ -198,11 +201,14 @@ def new_ticket(
         return directory / "TICKET.md"
 
 
-def add_plan(root: Path, ref: str | int, title: str, body: str, source: str) -> Path:
+def add_plan(
+    root: Path, ref: str | int, title: str, body: str, source: str, agent: str
+) -> Path:
     root = Path(root)
     number = _normalize_ref(str(ref))
     title = _clean_title(title)
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     sections = _plan_sections(body)
     with _locked(root):
         _validate_ticket(root, number)
@@ -237,7 +243,7 @@ def add_plan(root: Path, ref: str | int, title: str, body: str, source: str) -> 
                 f"替代 [PLAN-{next_number - 1}](plan/PLAN-{next_number - 1}.md)。"
                 "变化与依据见新计划。"
             )
-        new_text = _append_comment(new_text, _comment_markdown(ctx, source, comment))
+        new_text = _append_comment(new_text, _comment_markdown(ctx, source, agent, comment))
         _write_atomic(plan_path, plan_text)
         try:
             _commit_ticket(root, number, ticket_path, old_text, new_text)
@@ -255,27 +261,33 @@ def add_plan(root: Path, ref: str | int, title: str, body: str, source: str) -> 
         return plan_path
 
 
-def append_comment(root: Path, ref: str | int, content: str, source: str) -> Path:
+def append_comment(
+    root: Path, ref: str | int, content: str, source: str, agent: str
+) -> Path:
     root = Path(root)
     number = _normalize_ref(str(ref))
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content, "评论")
     with _locked(root):
         _validate_ticket(root, number)
         path = _ticket_path(root, number)
         old_text = _read(path)
         ctx = git_context(root)
-        new_text = _append_comment(old_text, _comment_markdown(ctx, source, content))
+        new_text = _append_comment(old_text, _comment_markdown(ctx, source, agent, content))
         _commit_ticket(root, number, path, old_text, new_text)
         return path
 
 
-def change_status(root: Path, ref: str | int, target: str, content: str, source: str) -> Path:
+def change_status(
+    root: Path, ref: str | int, target: str, content: str, source: str, agent: str
+) -> Path:
     root = Path(root)
     number = _normalize_ref(str(ref))
     if target not in STATUSES:
         raise TicketError("状态必须是：" + "、".join(STATUSES))
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content, "状态说明")
     with _locked(root):
         _validate_ticket(root, number)
@@ -299,15 +311,20 @@ def change_status(root: Path, ref: str | int, target: str, content: str, source:
                     f"里程碑 {milestone_version} 已 Released，"
                     f"不能把 Done 工单退回 {target}；请先回退里程碑状态"
                 )
-        new_text = _with_status_transition(old_text, target, content, source, git_context(root))
+        new_text = _with_status_transition(
+            old_text, target, content, source, agent, git_context(root)
+        )
         _commit_ticket(root, number, path, old_text, new_text)
         return path
 
 
-def change_version(root: Path, ref: str | int, target: str, content: str, source: str) -> Path:
+def change_version(
+    root: Path, ref: str | int, target: str, content: str, source: str, agent: str
+) -> Path:
     root = Path(root)
     number = _normalize_ref(str(ref))
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content, "版本说明")
     field = _version_field(root, target)
     with _locked(root):
@@ -345,7 +362,9 @@ def change_version(root: Path, ref: str | int, target: str, content: str, source
             f"\x60{_version_display(field)}\x60。\n\n{content}"
         )
         ctx = git_context(root)
-        new_text = _append_comment(new_text, _comment_markdown(ctx, source, comment_text))
+        new_text = _append_comment(
+            new_text, _comment_markdown(ctx, source, agent, comment_text)
+        )
         _write_atomic(path, new_text)
         try:
             _validate_ticket(root, number)
@@ -361,10 +380,13 @@ def change_version(root: Path, ref: str | int, target: str, content: str, source
         return path
 
 
-def revise_ticket(root: Path, ref: str | int, body: str, content: str, source: str) -> Path:
+def revise_ticket(
+    root: Path, ref: str | int, body: str, content: str, source: str, agent: str
+) -> Path:
     root = Path(root)
     number = _normalize_ref(str(ref))
     source = _clean_source(source)
+    agent = _clean_agent(agent)
     content = _require_text(content, "修订说明")
     sections = _ticket_sections(body)
     with _locked(root):
@@ -378,7 +400,7 @@ def revise_ticket(root: Path, ref: str | int, body: str, content: str, source: s
         new_text = old_text[:start] + _ticket_body(sections) + "\n\n" + old_text[end:]
         ctx = git_context(root)
         comment = "更新工单正文。\n\n" + content
-        new_text = _append_comment(new_text, _comment_markdown(ctx, source, comment))
+        new_text = _append_comment(new_text, _comment_markdown(ctx, source, agent, comment))
         _commit_ticket(root, number, path, old_text, new_text)
         return path
 
@@ -416,12 +438,14 @@ def _build_parser() -> argparse.ArgumentParser:
     new_parser.add_argument("--target-version", help="vX.Y.Z；省略为未排期")
     new_parser.add_argument("--comment", help="首条评论；省略为内置文案")
     new_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    new_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     plan_parser = commands.add_parser("plan", help="追加当前计划")
     plan_parser.add_argument("ticket")
     plan_parser.add_argument("--title", required=True)
     plan_parser.add_argument("--body-file", required=True, help="六节正文文件；- 表示标准输入")
     plan_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    plan_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     comment_parser = commands.add_parser("comment", help="追加评论")
     comment_parser.add_argument("ticket")
@@ -429,24 +453,28 @@ def _build_parser() -> argparse.ArgumentParser:
     comment_group.add_argument("--text", help="评论正文")
     comment_group.add_argument("--file", help="评论正文文件；- 表示标准输入")
     comment_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    comment_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     status_parser = commands.add_parser("status", help="切换状态并记录理由")
     status_parser.add_argument("ticket")
     status_parser.add_argument("--to", required=True, choices=STATUSES)
     status_parser.add_argument("--content", required=True, help="流转依据")
     status_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    status_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     version_parser = commands.add_parser("version", help="变更目标版本并记录理由")
     version_parser.add_argument("ticket")
     version_parser.add_argument("target", help="vX.Y.Z 或 未排期")
     version_parser.add_argument("--content", required=True, help="变更依据")
     version_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    version_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
     revise_parser = commands.add_parser("revise", help="修订工单正文")
     revise_parser.add_argument("ticket")
     revise_parser.add_argument("--body-file", required=True, help="五节正文文件；- 表示标准输入")
     revise_parser.add_argument("--content", required=True, help="修订说明")
     revise_parser.add_argument("--source", required=True, help="实际模型名或 manual")
+    revise_parser.add_argument("--agent", required=True, help="当前运行的 Agent 名或 manual")
 
 
     commands.add_parser("check", help="只读校验全部工单")
@@ -465,30 +493,41 @@ def main(argv: list[str] | None = None) -> int:
                 args.title,
                 body,
                 args.source,
+                args.agent,
                 target_version=args.target_version,
                 comment=args.comment,
             )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "plan":
-            path = add_plan(ROOT, args.ticket, args.title, _read_argument(args.body_file), args.source)
+            path = add_plan(
+                ROOT, args.ticket, args.title, _read_argument(args.body_file),
+                args.source, args.agent,
+            )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "comment":
             text = args.text if args.text is not None else _read_argument(args.file)
-            path = append_comment(ROOT, args.ticket, text, args.source)
+            path = append_comment(ROOT, args.ticket, text, args.source, args.agent)
             print(path.relative_to(ROOT))
             return 0
         if args.command == "status":
-            path = change_status(ROOT, args.ticket, args.to, args.content, args.source)
+            path = change_status(
+                ROOT, args.ticket, args.to, args.content, args.source, args.agent
+            )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "version":
-            path = change_version(ROOT, args.ticket, args.target, args.content, args.source)
+            path = change_version(
+                ROOT, args.ticket, args.target, args.content, args.source, args.agent
+            )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "revise":
-            path = revise_ticket(ROOT, args.ticket, _read_argument(args.body_file), args.content, args.source)
+            path = revise_ticket(
+                ROOT, args.ticket, _read_argument(args.body_file), args.content,
+                args.source, args.agent,
+            )
             print(path.relative_to(ROOT))
             return 0
         if args.command == "list":

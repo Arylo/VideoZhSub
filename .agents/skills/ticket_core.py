@@ -31,6 +31,9 @@ VERSION_LINK_RE = re.compile(
     r"\[(v\d+\.\d+\.\d+)\]\(\.\./\.\./milestones/(v\d+\.\d+\.\d+)/MILESTONE\.md\)"
 )
 REPLACED_PLAN_RE = re.compile(r"\[PLAN-([1-9]\d*)\]\(PLAN-\1\.md\)")
+COMMENT_HEADER_RE = re.compile(
+    r"(?m)^### [^\s@]+(?:@[^\s@]+)? \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$"
+)
 TICKET_LIST_NAME = "README.md"
 TICKET_LIST_TITLE = "# 工单列表"
 
@@ -143,11 +146,21 @@ def _clean_title(value: str) -> str:
     return value
 
 
-def _clean_source(value: str) -> str:
+def _clean_identifier(value: str, error: str) -> str:
     value = value.strip()
-    if not value or "\n" in value or "\r" in value:
-        raise TicketError("来源必须是非空的单行文本（实际模型名或 manual）")
+    if not value or any(char.isspace() for char in value) or "@" in value:
+        raise TicketError(error)
     return value
+
+
+def _clean_source(value: str) -> str:
+    return _clean_identifier(
+        value, "来源必须是非空标识符（实际模型名或 manual）且不含 @"
+    )
+
+
+def _clean_agent(value: str) -> str:
+    return _clean_identifier(value, "Agent 必须是非空标识符且不含 @")
 
 
 def _require_text(value: str, what: str = "内容") -> str:
@@ -276,11 +289,17 @@ def _plan_sections(text: str) -> dict[str, str]:
     return _parse_sections(text, PLAN_SECTIONS, stop_at_comments=False)
 
 
-def _comment_markdown(ctx: dict[str, str], source: str, content: str) -> str:
+def _has_comment_header(comments: str) -> bool:
+    """Comments 至少有一条带时间与基线的标准评论头；兼容没有 Agent 的历史格式。"""
+    return "\n基于 " in comments and COMMENT_HEADER_RE.search(comments) is not None
+
+
+def _comment_markdown(ctx: dict[str, str], source: str, agent: str, content: str) -> str:
     return _render_template(
         "COMMENT.md",
         {
             "<来源>": source,
+            "<Agent>": agent,
             "<时间>": ctx["time"],
             "<Git 基线>": ctx["baseline"],
             "<内容>": _require_text(content, "评论"),
@@ -304,12 +323,12 @@ def _append_comment(text: str, comment: str) -> str:
 
 
 def _with_status_transition(
-    text: str, target: str, content: str, source: str, ctx: dict[str, str]
+    text: str, target: str, content: str, source: str, agent: str, ctx: dict[str, str]
 ) -> str:
     current = _metadata(text, "状态")
     new_text = _replace_metadata(text, "状态", target)
     note = f"状态流转：`{current}` → `{target}`。\n\n{content}"
-    return _append_comment(new_text, _comment_markdown(ctx, source, note))
+    return _append_comment(new_text, _comment_markdown(ctx, source, agent, note))
 
 
 def _replace_section_body(text: str, heading: str, new_body: str) -> str:
@@ -446,7 +465,7 @@ def _validate_ticket(root: Path, number: int) -> None:
     if len(region) != 2 or not region[1].strip():
         raise TicketError("缺少非空的 ## Comments 章节")
     comments = region[1]
-    if not re.search(r"(?m)^### .+$", comments) or "\n基于 " not in comments:
+    if not _has_comment_header(comments):
         raise TicketError("Comments 缺少标准评论头")
 
     plan_dir = directory / "plan"
