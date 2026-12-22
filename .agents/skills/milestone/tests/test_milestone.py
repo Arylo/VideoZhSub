@@ -554,6 +554,21 @@ class MilestoneCLITest(unittest.TestCase):
         milestone.write_text(milestone_text, encoding="utf-8")
         self.assertClean()
 
+    def test_milestone_directory_allows_changelog_file_only(self):
+        directory = self.root / "docs/milestones/v0.2.0"
+        changelog = directory / "CHANGELOG.md"
+        changelog.write_text(
+            "# v0.2.0 更新日志（未发布）\n\n### 变更\n\n- 示例变化。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(milestone_cli.check_milestones(self.root), [])
+        changelog.unlink()
+        changelog.mkdir()
+        errors = milestone_cli.check_milestones(self.root)
+        self.assertTrue(any("CHANGELOG.md 必须是文件" in error for error in errors), errors)
+        changelog.rmdir()
+        self.assertClean()
+
     def test_cli_main_dispatches_commands(self):
         body_file = self.root / "plan-body.md"
         body_file.write_text(PLAN_BODY, encoding="utf-8")

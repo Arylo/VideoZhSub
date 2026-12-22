@@ -6,7 +6,7 @@
 
 | 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
 | --- | --- | --- | --- | --- |
-| [VZS-1](VZS-1/TICKET.md) | In-progress | v0.2.0 | [PLAN-3](VZS-1/plan/PLAN-3.md) | 清理 0004 迁移保留的旧备份表 |
+| [VZS-1](VZS-1/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-1/plan/PLAN-3.md) | 清理 0004 迁移保留的旧备份表 |
 | [VZS-23](VZS-23/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-23/plan/PLAN-3.md) | 工单评论同时记录 Agent 名与模型名 |
 
 ## 未分类

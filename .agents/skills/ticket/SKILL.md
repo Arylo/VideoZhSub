@@ -55,6 +55,7 @@ python .agents/skills/ticket/scripts/ticket.py revise VZS-1 --body-file ticket-b
 - `comment` 也接受 `--file 评论文件`。
 - 状态只用五个合法值：`ToDo`、`Ready to Dev`、`In-progress`、`Ready to Release`、`Done`。向前只能走一步，可退回任一前态并写明理由；离开 `ToDo` 前必须有当前计划。
 - 进入 `Ready to Dev` 前确认计划完整自洽；`Ready to Release` 前确认开发与验证完成；`Done` 前必须有发布记录。CLI 不能代替这些判断或执行、发布授权。
+- 开发与验证完成、准备提交时，在提交前运行 `ticket.py status <工单> --to "Ready to Release" --content "<完成与验证说明>" --source … --agent …` 写入状态流转评论，使工单状态、评论与工单列表随当次提交一并入库；合入集成分支时确认这些变更已随分支合入，不单独等用户提醒流转状态。
 - 里程碑执行 `milestone.py status … --to Released` 时，该版本的 `Ready to Release` 工单会自动转为 `Done` 并写入发布依据，不需要再手工 `ticket.py status`；有未就绪工单则整个发布被拒绝。已 `Released` 里程碑下，不能新建工单、转入非 `Done` 工单、把 `Done` 退回或移出工单；先回退里程碑状态。
 - `version` 的目标为 `vX.Y.Z` 或 `未排期`，目标版本须有已存在且有当前计划的里程碑；新建工单和变更目标版本时，CLI 自动刷新里程碑的 `## 工单` 清单。`revise` 或 `comment` 的正文文件用 `-` 可读标准输入。
 

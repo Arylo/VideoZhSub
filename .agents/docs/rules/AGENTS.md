@@ -15,14 +15,14 @@
 - [工单列表](tickets/ticket-list.md)：`docs/tickets/README.md` 的字段、自动刷新与校验。
 - [工单正文](tickets/ticket-format.md)：`TICKET.md` 的固定结构与大体验收要求。
 - [工单 Comments](tickets/ticket-comments.md)：评论的固定格式、来源与 Git 基线，以及自动追加时机。
-- [工单状态](tickets/ticket-status.md)：五态定义、流转条件与切换时的评论要求。
+- [工单状态](tickets/ticket-status.md)：五态定义、流转条件、提交前流转到 Ready to Release 与评论要求。
 - [工单操作使用 ticket skill](tickets/ticket-operations.md)：工单写操作使用 ticket CLI；check 做机械校验。
 
 ## milestones
 
 - [里程碑](milestones/milestone-documents.md)：版本三态、由目标版本派生的工单清单，以及 milestone CLI 与校验。
 - [SQL 备份旧表必须建单删除](milestones/sql-backup-old-table-ticket.md)：里程碑的 SQL 迁移备份了旧表，就要新增工单跟踪删除。
-- [已发布版本的更新日志](milestones/changelog.md)：根目录 CHANGELOG 中已发布版本的条目是发布快照，不再修改。
+- [里程碑的更新日志](milestones/changelog.md)：未发布时维护在里程碑目录的 CHANGELOG.md，每完成一个工单更新，不写入工单评论；发布时才写入根目录并冻结。
 
 ## docs
 

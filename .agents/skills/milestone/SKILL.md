@@ -26,7 +26,8 @@ python .agents/skills/milestone/scripts/milestone.py status v0.3.0 --to In-progr
 - `new` 初始状态为 `ToDo`、当前计划 `无`，不要求先有计划；目录或记录已存在时报错。
 - `new`、`plan` 与状态流转会同时刷新 `docs/tickets/README.md` 的里程碑分组与工单行；刷新失败时本次写入回滚。
 - 状态只用 `ToDo`、`In-progress`、`Released`，向前只能一步，可退任一前态；必须写明 `--content`。进入非 `ToDo` 状态前必须有当前计划；进入 `Released` 前确认当前计划的发布条件已满足并把依据写入 `--content`。
-- 进入 `Released` 前把根目录 `CHANGELOG.md` 中对应版本条目定稿；进入后该条目不再修改，回退里程碑也不恢复修改权。
+- 未发布的里程碑在 `docs/milestones/vX.Y.Z/CHANGELOG.md` 维护本版更新日志：每当一个工单完成（进入 `Ready to Release`）后，把该工单带来的用户可见变化写入该文件，文件尚不存在时先创建；这是里程碑文档维护，不写入根目录 `CHANGELOG.md`，也不在工单评论中记录。
+- 进入 `Released` 前把该里程碑目录内的 `CHANGELOG.md` 定稿；发布时把定稿内容写入根目录 `CHANGELOG.md` 顶部对应版本的条目（`## [vX.Y.Z] - 发布日期`），并删除里程碑目录下的 `CHANGELOG.md`。根目录已发布版本条目进入后不再修改，回退里程碑也不恢复修改权。
 - `--to Released` 要求该版本所有工单为 `Ready to Release` 或 `Done`。CLI 把 `Ready to Release` 逐个转为 `Done`、写入发布依据与状态评论，再写入里程碑；`Done` 不动；有未就绪工单时拒绝且不写入任何文件。
 - 已 `Released` 里程碑的工单必须全部 `Done`（`check` 校验）。之后不能新建工单或转入非 `Done` 工单，不能把 `Done` 退回或移出工单；确需调整先回退里程碑状态。回退不会自动回退工单。
 - `--source` 与 `--agent` 都必填，评论头为 `### {来源}@{Agent} {时间}`：`--source` 写当前实际模型名（不是 AI 的操作写 `manual`，不写角色名或工具名，也不要自己缩写或沿用别处旧名字；用 pi agent 跑时模型名取环境变量 `PI_MODEL`，如 `--source "$PI_MODEL"`）；`--agent` 写当前运行环境标识的 Agent 名（DSH 写 `DSH`，pi agent 写 `Pi`，Codex 写 `Codex`，Claude Code 写 `Claude`；不随会话或子 Agent 名称变化；不自动探测、不设默认值，也不写角色名或工具名）。非 AI 操作两者都写 `manual`，评论头为 `### manual@manual {时间}`。

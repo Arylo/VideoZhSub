@@ -130,9 +130,13 @@ def _validate_milestone(root: Path, version: str) -> None:
     if status not in MILESTONE_STATUSES:
         raise TicketError(f"未知里程碑状态：{status}")
     current_number = _current_plan(_metadata(text, "当前计划"))
-    unexpected = names - {"MILESTONE.md", "plan"}
+    if "CHANGELOG.md" in names and not (directory / "CHANGELOG.md").is_file():
+        raise TicketError("CHANGELOG.md 必须是文件")
+    unexpected = names - {"MILESTONE.md", "CHANGELOG.md", "plan"}
     if unexpected:
-        raise TicketError("里程碑目录只允许 MILESTONE.md 与 plan/：" + "、".join(sorted(unexpected)))
+        raise TicketError(
+            "里程碑目录只允许 MILESTONE.md、CHANGELOG.md 与 plan/：" + "、".join(sorted(unexpected))
+        )
     plan_numbers = _milestone_plan_numbers(directory)
     plan_dir = directory / "plan"
     for plan_number in plan_numbers:

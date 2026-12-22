@@ -1,6 +1,6 @@
 # VZS-1 清理 0004 迁移保留的旧备份表
 
-- 状态：In-progress
+- 状态：Ready to Release
 - 目标版本：[v0.2.0](../../milestones/v0.2.0/MILESTONE.md)
 - 当前计划：[PLAN-3](plan/PLAN-3.md)
 
@@ -107,3 +107,11 @@ PLAN-1 已写入，方案与待确认事项待用户审阅；确认计划后再�
 基于 feature/vzs-1-drop-0004-backups@3028b7（tree 08ad30）
 
 新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-22T23:28:35+08:00
+
+基于 intergration/v0.2.0@c6342a（tree ee06ba）
+
+状态流转：`In-progress` → `Ready to Release`。
+
+完成实现与验证并合入 intergration/v0.2.0：新增 0006 迁移删除旧备份表，升级指南改为通用流程。
