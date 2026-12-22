@@ -39,6 +39,12 @@
 | [VZS-26](VZS-26/TICKET.md) | ToDo | 未排期 | 无 | 评估 Python 模型调用使用 NobodyWho |
 | [VZS-27](VZS-27/TICKET.md) | ToDo | 未排期 | 无 | VZS-11 验收允许 LLM API 使用 LangChain |
 | [VZS-28](VZS-28/TICKET.md) | ToDo | 未排期 | 无 | 增加术语表并支持固定名词译法 |
+| [VZS-29](VZS-29/TICKET.md) | ToDo | 未排期 | 无 | 工单与里程碑工具改用 Rust 二进制 |
+| [VZS-30](VZS-30/TICKET.md) | ToDo | 未排期 | 无 | 快速模式后序翻译模型只翻译前一模型70分以下句 |
+| [VZS-31](VZS-31/TICKET.md) | ToDo | 未排期 | 无 | 本地数据库支持空译文作快速过滤且不上传云端 |
+| [VZS-32](VZS-32/TICKET.md) | ToDo | 未排期 | 无 | 拖曳多文件启动时在日志中列出本次包含的全部文件 |
+| [VZS-33](VZS-33/TICKET.md) | ToDo | 未排期 | 无 | 翻译程序单实例运行，重复启动自动排队 |
+| [VZS-34](VZS-34/TICKET.md) | ToDo | 未排期 | 无 | 支持外置翻译机以加快翻译并多机并发翻译 |
 
 ## 已发布里程碑
 
