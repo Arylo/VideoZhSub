@@ -74,7 +74,8 @@ class MigrationLedger(unittest.TestCase):
             ledger = [r[0] for r in mem.db.execute("SELECT name FROM migrations ORDER BY name")]
             self.assertEqual(ledger, ["0000_migrations.sql", "0001_prepare_legacy.py",
                                      "0002_init.sql", "0003_import_legacy.py",
-                                     "0004_sync.sql", "0005_model_file_times.py"])
+                                     "0004_sync.sql", "0005_model_file_times.py",
+                                     "0006_drop_0004_backups.sql"])
             self.assertEqual(migrate.run(mem.db), [])      # 第二次打开：什么都不跑
             mem.close()
 
@@ -228,7 +229,7 @@ class MigrationLedger(unittest.TestCase):
                       db.execute("SELECT COUNT(*) FROM tr_sec").fetchone()[0],
                       db.execute("SELECT COUNT(*) FROM best").fetchone()[0],
                       db.execute("SELECT COUNT(*) FROM migrations").fetchone()[0]]
-            self.assertEqual(counts, [1, 1, 1, 1, 6])
+            self.assertEqual(counts, [1, 1, 1, 1, 7])
             again.close()
 
     def test_missing_weight_files(self):
@@ -473,10 +474,32 @@ class MigrationLedgerRobustness(unittest.TestCase):
                 self.assertFalse(any(t.is_alive() for t in threads))
             self.assertEqual(errors, [])
             with sqlite3.connect(db) as raw:
-                self.assertEqual(raw.execute("SELECT COUNT(*) FROM migrations").fetchone()[0], 6)
+                self.assertEqual(raw.execute("SELECT COUNT(*) FROM migrations").fetchone()[0], 7)
                 self.assertEqual(raw.execute("SELECT text FROM tr").fetchone()[0], "并发译")
             self.assertIsNone(raw.execute(
                     "SELECT 1 FROM sqlite_master WHERE name = '_old_tr'").fetchone())
+
+
+BACKUP_TABLES_0004 = ("_old_model_0004", "_old_tr_0004", "_old_tr_sec_0004")
+DROP_BACKUP_MIGRATION = "0006_drop_0004_backups.sql"
+
+
+def _backup_tables_0004(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
+        "('_old_model_0004', '_old_tr_0004', '_old_tr_sec_0004') ORDER BY name")]
+
+
+def _db_snapshot(conn: sqlite3.Connection) -> tuple:
+    """业务表逐行数据与这些表的 schema/索引；用于断言迁移未改动业务内容。"""
+    tables = ("line", "tr", "tr_sec", "best", "model", "model_file", "rev")
+    rows = {name: sorted(conn.execute(f"SELECT * FROM {name}").fetchall(), key=repr)
+            for name in tables}
+    marks = ",".join("?" * len(tables))
+    schema = conn.execute(
+        f"SELECT type, name, tbl_name, sql FROM sqlite_master WHERE tbl_name IN ({marks}) "
+        "ORDER BY type, name", tables).fetchall()
+    return rows, schema
 
 
 class ModelIdAndSyncMigration(unittest.TestCase):
@@ -490,6 +513,15 @@ class ModelIdAndSyncMigration(unittest.TestCase):
         conn = sqlite3.connect(root / "zhsub.db")
         migrate.run(conn, directory=old)
         return conn
+
+    def _v010_migrations(self, root: Path) -> Path:
+        """仅复制 0006 之前的迁移（等同 v0.1.0 迁移集），保留 0004 留底断言。"""
+        old = root / "v010-migrations"
+        old.mkdir()
+        for path in migrate._files():
+            if path.name < DROP_BACKUP_MIGRATION:
+                shutil.copy2(path, old / path.name)
+        return old
 
     def test_sync_migration_aligns_models_and_rebuilds_references(self):
         """单个同步迁移：name → ULID，tr 改主键，并重映射所有 model_id。"""
@@ -529,7 +561,9 @@ class ModelIdAndSyncMigration(unittest.TestCase):
                 " VALUES ('L1', 'hy_mt', 'old-hash', '高分', 90.0, 1.0, 3.0)")
             conn.commit()
 
-            self.assertEqual(migrate.run(conn), ["0004_sync.sql", "0005_model_file_times.py"])
+            self.assertEqual(
+                migrate.run(conn, directory=self._v010_migrations(Path(tmp))),
+                ["0004_sync.sql", "0005_model_file_times.py"])
 
             self.assertEqual(dict(conn.execute("SELECT name, id FROM model")), {
                 "hy_mt": new_hy, "qwen3": new_qwen, "cometkiwi": new_comet,
@@ -567,6 +601,11 @@ class ModelIdAndSyncMigration(unittest.TestCase):
                 "PRAGMA index_info('idx_tr_sec_model_ts')")], ["model_id", "updated_at"])
             self.assertEqual([r[2] for r in conn.execute(
                 "PRAGMA index_info('idx_tr_sec_ts')")], ["updated_at"])
+            before = _db_snapshot(conn)
+            self.assertEqual(migrate.run(conn), [DROP_BACKUP_MIGRATION])
+            self.assertEqual(_backup_tables_0004(conn), [])
+            self.assertEqual(_db_snapshot(conn), before)
+            self.assertEqual(migrate.run(conn), [])
             conn.close()
 
     def test_tr_sec_alias_collision_tie_keeps_smaller_rowid(self):
@@ -584,7 +623,9 @@ class ModelIdAndSyncMigration(unittest.TestCase):
                 [("L1", "old-hash", 0.6, 5.0), ("L1", "hy-mt3-1-8b", 0.4, 5.0)])
             conn.commit()
 
-            self.assertEqual(migrate.run(conn), ["0004_sync.sql", "0005_model_file_times.py"])
+            self.assertEqual(
+                migrate.run(conn, directory=self._v010_migrations(Path(tmp))),
+                ["0004_sync.sql", "0005_model_file_times.py"])
             self.assertEqual(conn.execute(
                 "SELECT line_id, model_id, sec, updated_at, created_at FROM tr_sec"
             ).fetchall(), [("L1", new_hy, 0.6, 5.0, 5.0)])
@@ -594,6 +635,10 @@ class ModelIdAndSyncMigration(unittest.TestCase):
             self.assertEqual([r[1] for r in conn.execute(
                 "PRAGMA table_info(_old_tr_sec_0004)")],
                 ["line_id", "model_id", "sec", "updated_at"])
+            before = _db_snapshot(conn)
+            self.assertEqual(migrate.run(conn), [DROP_BACKUP_MIGRATION])
+            self.assertEqual(_backup_tables_0004(conn), [])
+            self.assertEqual(_db_snapshot(conn), before)
             conn.close()
 
     def test_model_table_enforces_id_pk_and_unique_name(self):
@@ -633,6 +678,186 @@ class ModelIdAndSyncMigration(unittest.TestCase):
         self.assertEqual(old_map, {old: catalog_map[name] for name, old in declared.items()})
         self.assertEqual(len(re.findall(r"\('([^']+)', '([^']+)'", cloud)), 23)
         self.assertEqual(set(catalog_map), set(catalog.MODELS))
+
+
+class Drop0004BackupTablesMigration(unittest.TestCase):
+    """0006：只删除 0004 留底三表；业务数据与账本不动，失败整体回滚，恢复靠整库备份。"""
+
+    def _v010_migrations(self, root: Path) -> Path:
+        old = root / "v010-migrations"
+        old.mkdir()
+        for path in migrate._files():
+            if path.name < DROP_BACKUP_MIGRATION:
+                shutil.copy2(path, old / path.name)
+        return old
+
+    def _v010_db(self, root: Path, name: str = "zhsub.db") -> sqlite3.Connection:
+        """应用 0000–0005 的 v0.1.0 形态库，写入业务数据与三张旧备份表数据。"""
+        conn = sqlite3.connect(root / name)
+        applied = migrate.run(conn, directory=self._v010_migrations(root))
+        self.assertEqual(applied, ["0001_prepare_legacy.py", "0002_init.sql",
+                                   "0003_import_legacy.py", "0004_sync.sql",
+                                   "0005_model_file_times.py"])
+        self.assertEqual(migrate.status(conn)[DROP_BACKUP_MIGRATION], "pending")
+        conn.execute(
+            "INSERT INTO model(id, name, label, role, updated_at, rev) VALUES (?,?,?,?,?,?)",
+            ("01M9YH80Y094196CV5SQWZK1J0", "hy_mt", "Hy-MT3", "translate", 0, None))
+        conn.execute(
+            "INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at, rev)"
+            " VALUES (?,?,?,?,?,?)",
+            ("L1", "一", "ja", "zh", 1.0, "rev-a"))
+        conn.execute(
+            "INSERT INTO tr(line_id, engine, model_id, text, score, created_at, updated_at, rev)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            ("L1", "hy_mt", "01M9YH80Y094196CV5SQWZK1J0", "一译", 88.0, 1.0, 2.0, "rev-a"))
+        conn.execute(
+            "INSERT INTO tr_sec(line_id, model_id, sec, updated_at, created_at)"
+            " VALUES (?,?,?,?,?)",
+            ("L1", "01M9YH80Y094196CV5SQWZK1J0", 0.4, 2.0, 2.0))
+        conn.execute(
+            "INSERT INTO best(line_id, engine, model_id, text, score, created_at, updated_at, rev)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            ("L1", "hy_mt", "01M9YH80Y094196CV5SQWZK1J0", "一译", 88.0, 1.0, 2.0, "rev-a"))
+        conn.execute(
+            "INSERT INTO model_file(name, path, status, bytes, synced_at, is_fast,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("hy_mt", "/models/hy_mt", "ok", 123, 10.0, 0, 10.0, 20.0))
+        conn.execute(
+            "INSERT INTO rev(rev, source, origin, created_at) VALUES (?,?,?,?)",
+            ("rev-a", "local", "pull", 3.0))
+        # 三张留底表各写一行与业务表不同的数据，证明 0006 删除的是真实内容而不是空表。
+        conn.execute("INSERT INTO _old_model_0004(name, id, label, role) VALUES (?,?,?,?)",
+                     ("legacy-only", "old-id", "旧模型", "translate"))
+        conn.execute(
+            "INSERT INTO _old_tr_0004(line_id, engine, model_id, text, score,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            ("L1", "hy_mt", "old-id", "旧译文", 42.0, 1.0, 2.0))
+        conn.execute(
+            "INSERT INTO _old_tr_sec_0004(line_id, model_id, sec, updated_at) VALUES (?,?,?,?)",
+            ("L1", "old-id", 0.9, 2.0))
+        conn.execute("CREATE TABLE _old_other_0004 (k TEXT PRIMARY KEY, v TEXT)")
+        conn.execute("INSERT INTO _old_other_0004 VALUES ('keep', '不是 0004 留底')")
+        conn.commit()
+        return conn
+
+    def test_upgrade_from_v010_drops_only_the_three_backup_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._v010_db(Path(tmp))
+            before = _db_snapshot(conn)
+            ledger_before = conn.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall()
+            self.assertEqual(len(ledger_before), 6)
+            self.assertEqual(len(conn.execute("SELECT 1 FROM _old_tr_0004").fetchall()), 1)
+
+            self.assertEqual(migrate.run(conn), [DROP_BACKUP_MIGRATION])
+
+            self.assertEqual(_backup_tables_0004(conn), [])
+            self.assertEqual(conn.execute("SELECT * FROM _old_other_0004").fetchall(),
+                             [("keep", "不是 0004 留底")])
+            self.assertEqual(_db_snapshot(conn), before)
+            ledger_after = conn.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall()
+            self.assertEqual(ledger_after[:6], ledger_before)
+            self.assertEqual(len(ledger_after), 7)
+            self.assertEqual(ledger_after[-1][0], DROP_BACKUP_MIGRATION)
+            self.assertEqual(set(migrate.status(conn).values()), {"applied"})
+            migrate.check(conn)
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(migrate.run(conn), [])
+            conn.close()
+
+    def test_fresh_install_has_no_0004_backup_tables(self):
+        conn = sqlite3.connect(":memory:")
+        applied = migrate.run(conn)
+        self.assertEqual(applied, [path.name for path in migrate._files()
+                                   if path.name != migrate.BOOTSTRAP])
+        self.assertEqual(applied[-1], DROP_BACKUP_MIGRATION)
+        self.assertEqual(len(applied), 6)      # 0001–0006；0000 是引导文件，另记账
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM migrations").fetchone()[0], 7)
+        self.assertEqual(_backup_tables_0004(conn), [])
+        self.assertEqual(set(migrate.status(conn).values()), {"applied"})
+        migrate.check(conn)
+        conn.close()
+
+    def test_failure_rolls_back_all_drops_and_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = self._v010_db(Path(tmp))
+            before = _db_snapshot(conn)
+            ledger_before = conn.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall()
+            backups_before = {name: conn.execute(
+                f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in BACKUP_TABLES_0004}
+            denied = []
+
+            def authorizer(action, arg1, arg2, dbname, source):
+                if action == sqlite3.SQLITE_DROP_TABLE and arg1 == "_old_tr_sec_0004":
+                    denied.append(arg1)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            conn.set_authorizer(authorizer)
+            with self.assertRaises(SystemExit) as caught:
+                migrate.run(conn)
+            self.assertIn(DROP_BACKUP_MIGRATION, str(caught.exception))
+            self.assertEqual(denied, ["_old_tr_sec_0004"])
+            conn.set_authorizer(None)
+
+            # 0006 没有提交：三张表（含先被 DROP 的两张）与账本都回到执行前。
+            self.assertEqual(_backup_tables_0004(conn), list(BACKUP_TABLES_0004))
+            self.assertEqual({name: conn.execute(
+                f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in BACKUP_TABLES_0004}, backups_before)
+            self.assertEqual(conn.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall(),
+                ledger_before)
+            self.assertEqual(migrate.status(conn)[DROP_BACKUP_MIGRATION], "pending")
+            self.assertEqual(_db_snapshot(conn), before)
+
+            self.assertEqual(migrate.run(conn), [DROP_BACKUP_MIGRATION])
+            self.assertEqual(_backup_tables_0004(conn), [])
+            migrate.check(conn)
+            conn.close()
+
+    def test_rollback_restores_pre_upgrade_whole_db_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live = self._v010_db(root, "zhsub.db")
+            backups_before = {name: live.execute(
+                f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in BACKUP_TABLES_0004}
+            ledger_before = live.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall()
+
+            backup_path = root / "zhsub-before-v0.2.0.db"
+            saved = sqlite3.connect(backup_path)
+            live.backup(saved)
+            saved.close()
+
+            # 升级后的当前库：旧表已删，无法只撤销 0006。
+            self.assertEqual(migrate.run(live), [DROP_BACKUP_MIGRATION])
+            self.assertEqual(_backup_tables_0004(live), [])
+            live.close()
+
+            # 按升级说明恢复升级前的整库备份：旧表、旧数据与 6 条账本都回来，0006 重新待执行。
+            restored = sqlite3.connect(root / "restored.db")
+            saved = sqlite3.connect(backup_path)
+            saved.backup(restored)
+            saved.close()
+            self.assertEqual(_backup_tables_0004(restored), list(BACKUP_TABLES_0004))
+            self.assertEqual({name: restored.execute(
+                f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in BACKUP_TABLES_0004}, backups_before)
+            self.assertEqual(restored.execute(
+                "SELECT name, sha256, created_at FROM migrations ORDER BY name").fetchall(),
+                ledger_before)
+            self.assertEqual(migrate.status(restored)[DROP_BACKUP_MIGRATION], "pending")
+
+            # 用含 0006 的新代码启动：待执行的 0006 会再跑一次，三张旧表再次被删除。
+            self.assertEqual(migrate.run(restored), [DROP_BACKUP_MIGRATION])
+            self.assertEqual(_backup_tables_0004(restored), [])
+            migrate.check(restored)
+            restored.close()
 
 
 class ModelTableRetention(unittest.TestCase):
