@@ -17,7 +17,7 @@
 | [VZS-3](VZS-3/TICKET.md) | ToDo | 未排期 | 无 | 远端同步 5xx 缺少响应体摘要与重试退避 |
 | [VZS-4](VZS-4/TICKET.md) | ToDo | 未排期 | 无 | 推送分页过大触发 D1 单次调用语句上限 |
 | [VZS-5](VZS-5/TICKET.md) | ToDo | 未排期 | 无 | D1 写入配额耗尽时的错误语义与客户端停手 |
-| [VZS-6](VZS-6/TICKET.md) | ToDo | 未排期 | 无 | 远端数据缺少按行清理的删除途径 |
+| [VZS-6](VZS-6/TICKET.md) | ToDo | 未排期 | [PLAN-3](VZS-6/plan/PLAN-3.md) | 远端数据缺少按行清理的删除途径 |
 | [VZS-7](VZS-7/TICKET.md) | ToDo | 未排期 | 无 | 拆分翻译打分模块以支持多种打分方式 |
 | [VZS-8](VZS-8/TICKET.md) | ToDo | 未排期 | 无 | 支持更多 ASR 模型 |
 | [VZS-9](VZS-9/TICKET.md) | ToDo | 未排期 | 无 | 增加基于 Tauri 的 PC 图形客户端 |

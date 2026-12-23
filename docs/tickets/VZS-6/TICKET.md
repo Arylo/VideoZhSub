@@ -2,7 +2,7 @@
 
 - 状态：ToDo
 - 目标版本：未排期
-- 当前计划：无
+- 当前计划：[PLAN-3](plan/PLAN-3.md)
 
 ## 背景
 
@@ -61,3 +61,21 @@ cd videosub-cf
 npx wrangler d1 execute videosub --remote --command "DELETE FROM best WHERE line_id='__probe__'; DELETE FROM tr WHERE line_id='__probe__'; DELETE FROM rev WHERE rev='01MA4D5SGE6ED43X139F9PC56Z' OR (source='best' AND created_at BETWEEN 1797591852550 AND 1797591852700);"
 ```
 一次性清掉探针行及其 `best`/`rev` 记录。后续再按本单做受控的删除途径，避免继续手工 SQL。
+
+### deepseek-flash@DSH 2026-12-23T01:02:18+08:00
+
+基于 intergration/v0.2.0@077836（tree 380016）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@DSH 2026-12-23T01:04:44+08:00
+
+基于 intergration/v0.2.0@077836（tree 380016）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-23T01:23:57+08:00
+
+基于 intergration/v0.2.0@077836（tree 380016）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。
