@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import importlib
 import io
 import os
 import sys
@@ -24,7 +25,13 @@ class FakeApi:
     """只模拟 wire 层；协议细节由服务端的 Vitest 覆盖。"""
 
     CHUNK = remote.CHUNK
+    PUSH_GAP = 0  # 测试不等推送间隔
     RemoteError = remote.RemoteError
+
+    @property
+    def PUSH_CHUNK(self):
+        """跟着 CHUNK 走：测试改小分页时推送分页也一起变小。"""
+        return self.CHUNK
 
     def __init__(self):
         self.stats: list[tuple] = []
@@ -436,6 +443,59 @@ class RemoteHttpTests(unittest.TestCase):
                 self.assertEqual(call.call_count, 3)
 
 
+class ChunkEnvTests(unittest.TestCase):
+    """分页常量的默认值与环境变量覆盖/回退。"""
+
+    KEYS = ("ZHSUB_SYNC_CHUNK", "ZHSUB_SYNC_PUSH_CHUNK")
+
+    def setUp(self):
+        self._saved = {key: os.environ.get(key) for key in self.KEYS}
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self):
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        importlib.reload(remote)
+
+    def _load(self, **values):
+        for key in self.KEYS:
+            os.environ.pop(key, None)
+        for key, value in values.items():
+            os.environ[key] = value
+        return importlib.reload(remote)
+
+    def test_defaults_are_1000_for_pull_and_250_for_push(self):
+        reloaded = self._load()
+        self.assertEqual(reloaded.CHUNK, 1000)
+        self.assertEqual(reloaded.PUSH_CHUNK, 250)
+        self.assertEqual(reloaded.PUSH_GAP, 0.3)
+
+    def test_env_overrides_take_effect_independently(self):
+        reloaded = self._load(ZHSUB_SYNC_CHUNK="10")
+        self.assertEqual((reloaded.CHUNK, reloaded.PUSH_CHUNK), (10, 250))
+        reloaded = self._load(ZHSUB_SYNC_PUSH_CHUNK="7")
+        self.assertEqual((reloaded.CHUNK, reloaded.PUSH_CHUNK), (1000, 7))
+        reloaded = self._load(ZHSUB_SYNC_CHUNK="10", ZHSUB_SYNC_PUSH_CHUNK="7")
+        self.assertEqual((reloaded.CHUNK, reloaded.PUSH_CHUNK), (10, 7))
+
+    def test_invalid_env_values_fall_back_to_defaults(self):
+        for value in ("", "   ", "abc", "2.5", "1e3", "0", "-5", "10 20"):
+            with self.subTest(value=value):
+                reloaded = self._load(ZHSUB_SYNC_CHUNK=value, ZHSUB_SYNC_PUSH_CHUNK=value)
+                self.assertEqual((reloaded.CHUNK, reloaded.PUSH_CHUNK), (1000, 250))
+
+    def test_env_int_handles_unset_blank_and_non_positive(self):
+        os.environ.pop("ZHSUB_SYNC_CHUNK", None)
+        self.assertEqual(remote._env_int("ZHSUB_SYNC_CHUNK", 1000), 1000)
+        for value, expected in ((" 42 ", 42), ("", 1000), ("0", 1000), ("-1", 1000),
+                                ("x", 1000)):
+            with self.subTest(value=value):
+                os.environ["ZHSUB_SYNC_CHUNK"] = value
+                self.assertEqual(remote._env_int("ZHSUB_SYNC_CHUNK", 1000), expected)
+
 class SyncFlowTests(SyncLocalBase):
     def setUp(self):
         super().setUp()
@@ -531,6 +591,33 @@ class SyncFlowTests(SyncLocalBase):
         ).fetchall()], [("P1",), ("P2",)])
         self.assertIsNone(self.mem.local_rev("line"))
         self.assertEqual(sync_remote.push_lines(self.mem), 0)
+
+    def test_adjacent_pushes_are_separated_by_push_gap(self):
+        for lid in ("a", "b", "c"):
+            self.add_line(lid)
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.fake.CHUNK = 1
+        self.fake.PUSH_GAP = remote.PUSH_GAP
+        self.fake.push_handler = lambda table, model_id, rows: {
+            "rev": "P" + rows[0]["id"],
+            "results": [{"id": row["id"], "status": "written", "rev": "P" + row["id"]}
+                        for row in rows]}
+        with mock.patch.object(sync_remote.time, "sleep") as sleep:
+            self.assertEqual(sync_remote.push_lines(self.mem), 3)
+        self.assertEqual(len(self.fake.pushes), 3)
+        self.assertEqual([call.args for call in sleep.call_args_list],
+                         [(remote.PUSH_GAP,), (remote.PUSH_GAP,)])
+
+    def test_single_push_page_does_not_wait(self):
+        self.add_line("a")
+        self.assertTrue(sync_remote.startup(self.mem, []))
+        self.fake.PUSH_GAP = remote.PUSH_GAP
+        self.fake.push_handler = lambda table, model_id, rows: {
+            "rev": "P1",
+            "results": [{"id": row["id"], "status": "written", "rev": "P1"} for row in rows]}
+        with mock.patch.object(sync_remote.time, "sleep") as sleep:
+            self.assertEqual(sync_remote.push_lines(self.mem), 1)
+        sleep.assert_not_called()
 
 
 
