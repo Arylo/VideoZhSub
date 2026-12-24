@@ -339,6 +339,10 @@ class RemoteHttpTests(unittest.TestCase):
                               side_effect=lambda key, default=None: self.config.get(key, default))
         p.start()
         self.addCleanup(p.stop)
+        # 重试之间有退避等待，测试里不等
+        s = mock.patch.object(remote.time, "sleep")
+        s.start()
+        self.addCleanup(s.stop)
 
     def test_5xx_is_retried_then_returns_payload(self):
         err = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {}, io.BytesIO(b""))
@@ -352,6 +356,15 @@ class RemoteHttpTests(unittest.TestCase):
         self.assertEqual(call.call_count, 3)
         req = call.call_args.args[0]
         self.assertEqual(req.full_url, "https://sync.invalid/sync/stat")
+
+    def test_5xx_body_is_reported_in_the_error(self):
+        err = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {},
+                                     io.BytesIO(b"error code: 1102"))
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.stat("line")
+        self.assertIn("HTTP 503 error code: 1102", str(caught.exception))
+
 
     def test_4xx_is_not_retried(self):
         err = urllib.error.HTTPError("https://sync.invalid", 400, "bad", {}, io.BytesIO(b""))
