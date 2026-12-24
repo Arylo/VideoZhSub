@@ -1,8 +1,8 @@
 # VZS-2 远端同步请求被 Cloudflare 按客户端签名拦成 403
 
-- 状态：ToDo
-- 目标版本：未排期
-- 当前计划：无
+- 状态：Ready to Release
+- 目标版本：[v0.2.0](../../milestones/v0.2.0/MILESTONE.md)
+- 当前计划：[PLAN-1](plan/PLAN-1.md)
 
 ## 背景
 
@@ -60,3 +60,56 @@
 基于 develop@004899（tree 1b4de6）
 
 当前解决办法：客户端 `_post()` 统一带 `user-agent: zhsub/<版本>`；云侧改用自定义域名 `vzs.arylo.cc`，并在该 zone 上配 WAF 自定义规则 `(http.host eq "vzs.arylo.cc" and starts_with(lower(http.user_agent), "zhsub/"))` 放行（不放行就只能关该 zone 的 Bot Fight Mode）；`.env` 的 `ZHSUB_SYNC_URL` 指向 `https://vzs.arylo.cc`。客户端部分已在工作区实现并验证，文档部分（`sync.md`）待补。
+
+### deepseek-flash@Pi 2026-12-24T21:50:10+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@Pi 2026-12-24T21:50:12+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+目标版本：`未排期` → `v0.2.0`。
+
+排入 v0.2.0 里程碑
+
+### deepseek-flash@Pi 2026-12-24T21:50:13+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+状态流转：`ToDo` → `Ready to Dev`。
+
+计划已制定，可进入开发
+
+### deepseek-flash@Pi 2026-12-24T21:54:43+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+当前解决办法：
+- 客户端：`videosub/services/remote.py` 的 `_post()` 统一带 `user-agent: zhsub/<版本>`（`USER_AGENT = f"zhsub/{__version__}"`，版本取 `videosub/__init__.py` 的 `__version__`，当前 `0.1.0`），覆盖 stat/pull/push 所有同步请求；回归测试 `test_request_carries_self_identifying_user_agent`（断言请求头 `user-agent` 以 `zhsub/` 开头）已在工作区。
+- 云侧：为 Worker 绑定自定义域名，并在该 zone 上配 WAF 自定义规则 `(http.host eq "<自定义域名>" and starts_with(lower(http.user_agent), "zhsub/"))` 动作为放行；`*.workers.dev` 由 Cloudflare 托管，无法配置 zone 级规则，只走 `workers.dev` 只能改走自定义域名或关闭该 zone 的 Bot Fight Mode。
+- 文档：`videosub/docs/sync.md` 的 `## 配置与部署` 下已新增「云侧放行配置」小节，域名用 `<自定义域名>` 占位（实际值见本机 `.env`）。
+
+验证事实：
+- `python -m unittest videosub.tests.test_sync`：Ran 44 tests，OK（含 `test_request_carries_self_identifying_user_agent` ... ok）。
+- `python .agents/skills/ticket/scripts/ticket.py check`：`ticket: OK`，退出码 0。
+
+改动尚未提交（`videosub/docs/sync.md` 等仍在工作区）。
+
+### deepseek-flash@Pi 2026-12-24T21:54:44+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+状态流转：`Ready to Dev` → `In-progress`。
+
+开始 VZS-2：补写云侧放行文档并复核 UA 实现与测试
+
+### deepseek-flash@Pi 2026-12-24T21:54:45+08:00
+
+基于 feature/vzs-2-sync-ua-doc@077836（tree 380016）
+
+状态流转：`In-progress` → `Ready to Release`。
+
+云侧放行文档已补写，UA 实现与回归测试复核完成，test_sync 通过，待提交
