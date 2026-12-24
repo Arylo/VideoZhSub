@@ -340,6 +340,15 @@ class RemoteHttpTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_request_carries_self_identifying_user_agent(self):
+        # Cloudflare Bot Fight Mode 会把默认的 Python-urllib UA 拦成 403 error 1010
+        with mock.patch.object(remote.urllib.request, "urlopen",
+                               return_value=self.Response(
+                                   '{"status":200,"message":"ok","data":{"nextRev":null}}')) as call:
+            remote.stat("line")
+        headers = {key.lower(): value for key, value in call.call_args.args[0].headers.items()}
+        self.assertTrue(headers["user-agent"].startswith("zhsub/"))
+
     def test_5xx_is_retried_then_returns_payload(self):
         err = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {}, io.BytesIO(b""))
         responses = [
