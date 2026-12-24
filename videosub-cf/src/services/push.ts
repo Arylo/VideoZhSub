@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, lt, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { LineRow, TrRow } from "../db/schema/index";
 import { best, line, rev, tr } from "../db/schema/index";
 import { getDatabase } from "../db/index";
-import { PushStatus, STREAM_TABLES } from "../constants";
+import { MAX_PUSH_ROWS, MAX_REQUEST_ROWS, PushStatus, STREAM_TABLES } from "../constants";
 import { BadRequest } from "../utils/errors";
 import { ulid } from "ulid";
 import { parseLineRows, parseTrRows, sameLine, sameTr, type LineInput, type TrInput } from "./push.validators";
@@ -176,42 +176,96 @@ async function pushLine(requested: LineInput[]): Promise<PushResult> {
   return { rev: wrote ? candidate : null, results };
 }
 
-function bestUpsert(lineId: string, bestRev: string) {
+function trUpsert(rows: (TrInput & { score: number })[], modelId: string, rev: string) {
   const db = getDatabase();
-  const winner = db
-    .select({
-      line_id: tr.line_id,
-      engine: tr.engine,
-      model_id: tr.model_id,
-      text: tr.text,
-      score: tr.score,
-      created_at: tr.created_at,
-      updated_at: tr.updated_at,
-      rev: sql<string>`${bestRev}`.as("rev"),
-    })
-    .from(tr)
-    .leftJoin(best, eq(best.line_id, tr.line_id))
-    .where(
-      and(
-        eq(tr.line_id, lineId),
-        sql`typeof(${tr.score}) IN ('integer', 'real')`,
-        gte(tr.score, 0),
-        lte(tr.score, 100),
+  const incoming = JSON.stringify(
+    rows.map((row) => ({
+      line_id: row.line_id,
+      engine: row.engine,
+      text: row.text,
+      score: row.score,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    })),
+  );
+  return db
+    .insert(tr)
+    .select(
+      sql`
+        SELECT
+            json_extract(requested.value, '$.line_id') AS line_id,
+            ${modelId} AS model_id,
+            json_extract(requested.value, '$.engine') AS engine,
+            json_extract(requested.value, '$.text') AS text,
+            json_extract(requested.value, '$.score') AS score,
+            json_extract(requested.value, '$.created_at') AS created_at,
+            json_extract(requested.value, '$.updated_at') AS updated_at,
+            ${rev} AS rev
+        FROM json_each(${incoming}) AS requested
+        WHERE true
+    `,
+    )
+    .onConflictDoUpdate({
+      target: [tr.line_id, tr.model_id],
+      set: {
+        engine: excluded(tr.engine),
+        text: excluded(tr.text),
+        score: excluded(tr.score),
+        created_at: excluded(tr.created_at),
+        updated_at: excluded(tr.updated_at),
+        rev: excluded(tr.rev),
+      },
+      setWhere: or(
+        isNull(tr.score),
+        sql`${tr.score} < ${excluded(tr.score)}`,
+        and(sql`${tr.score} = ${excluded(tr.score)}`, sql`${tr.updated_at} < ${excluded(tr.updated_at)}`),
       ),
-    )
-    .orderBy(
-      // SQLite sorts NULL last under DESC, so null scores lose without an extra key.
-      desc(tr.score),
-      desc(tr.updated_at),
-      // On a full tie, keep the model that currently holds best.
-      desc(eq(tr.model_id, best.model_id)),
-      asc(tr.model_id),
-    )
-    .limit(1);
+    });
+}
 
+function bestUpsert(lineIds: string[], bestRev: string) {
+  const db = getDatabase();
+  const requested = JSON.stringify(lineIds);
   return db
     .insert(best)
-    .select(winner)
+    .select(
+      sql`
+        SELECT
+            ranked.line_id,
+            ranked.engine,
+            ranked.model_id,
+            ranked.text,
+            ranked.score,
+            ranked.created_at,
+            ranked.updated_at,
+            ${bestRev} AS rev
+        FROM (
+            SELECT
+                tr.line_id,
+                tr.engine,
+                tr.model_id,
+                tr.text,
+                tr.score,
+                tr.created_at,
+                tr.updated_at,
+                row_number() OVER (
+                    PARTITION BY tr.line_id
+                    ORDER BY
+                        tr.score DESC,
+                        tr.updated_at DESC,
+                        (tr.model_id = best.model_id) DESC,
+                        tr.model_id ASC
+                ) AS position
+            FROM tr
+            LEFT JOIN best ON best.line_id = tr.line_id
+            WHERE tr.line_id IN (SELECT value FROM json_each(${requested}))
+                AND typeof(tr.score) IN ('integer', 'real')
+                AND tr.score >= 0
+                AND tr.score <= 100
+        ) AS ranked
+        WHERE ranked.position = 1
+    `,
+    )
     .onConflictDoUpdate({
       target: best.line_id,
       set: {
@@ -250,30 +304,8 @@ async function pushTr(
   const candidate = ulid();
   const bestCandidate = ulid();
   const now = Date.now();
-  const writes: BatchItem<"sqlite">[] = rows.map((row) =>
-    db
-      .insert(tr)
-      .values({ ...row, model_id: modelId, rev: candidate })
-      .onConflictDoUpdate({
-        target: [tr.line_id, tr.model_id],
-        set: {
-          engine: row.engine,
-          text: row.text,
-          score: row.score,
-          created_at: row.created_at,
-          updated_at: row.updated_at,
-          rev: candidate,
-        },
-        setWhere: or(
-          isNull(tr.score),
-          lt(tr.score, row.score),
-          and(eq(tr.score, row.score), lt(tr.updated_at, row.updated_at)),
-        ),
-      }),
-  );
-  for (const lineId of new Set(rows.map((row) => row.line_id))) {
-    writes.push(bestUpsert(lineId, bestCandidate));
-  }
+  const lineIds = [...new Set(rows.map((row) => row.line_id))];
+  const writes: BatchItem<"sqlite">[] = [trUpsert(rows, modelId, candidate), bestUpsert(lineIds, bestCandidate)];
   writes.push(
     db.insert(rev).select(
       db
@@ -333,12 +365,31 @@ async function pushTr(
   return { rev: wrote ? candidate : null, results };
 }
 
+async function pushInBatches<T>(rows: T[], pushBatch: (batch: T[]) => Promise<PushResult>): Promise<PushResult> {
+  const results: PushResult["results"] = [];
+  let lastRev: string | null = null;
+  for (let start = 0; start < rows.length; start += MAX_PUSH_ROWS) {
+    const batch = await pushBatch(rows.slice(start, start + MAX_PUSH_ROWS));
+    results.push(...batch.results);
+    if (batch.rev !== null) lastRev = batch.rev;
+  }
+  return { rev: lastRev, results };
+}
+
 export async function push(stream: Stream, rawRows: unknown): Promise<PushResult> {
   if (!Array.isArray(rawRows)) throw new BadRequest("rows: expected array");
-  if (rawRows.length > 1000) throw new BadRequest("rows: at most 1000 per push");
-  if (stream.table === STREAM_TABLES.LINE) return pushLine(parseLineRows(rawRows));
+  if (rawRows.length > MAX_REQUEST_ROWS) {
+    throw new BadRequest(`rows: at most ${MAX_REQUEST_ROWS} rows per request`);
+  }
+  if (stream.table === STREAM_TABLES.LINE) {
+    const rows = parseLineRows(rawRows);
+    if (rows.length === 0) return { rev: null, results: [] };
+    return pushInBatches(rows, (batch) => pushLine(batch));
+  }
   if (stream.table === STREAM_TABLES.TR) {
-    return pushTr(stream, parseTrRows(rawRows, stream.modelId));
+    const rows = parseTrRows(rawRows, stream.modelId);
+    if (rows.length === 0) return { rev: null, results: [] };
+    return pushInBatches(rows, (batch) => pushTr(stream, batch));
   }
   throw new BadRequest(`push is not supported for ${stream.table}`);
 }
