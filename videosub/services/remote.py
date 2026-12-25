@@ -14,6 +14,7 @@ import json
 import math
 import numbers
 import socket
+import time
 import urllib.error
 import urllib.request
 
@@ -22,6 +23,8 @@ from ..utils import env
 CHUNK = 1000
 TIMEOUT = 120.0
 _ATTEMPTS = 3
+# 每次重试前的等待（最后一次重试后不等）：给瞬时 5xx / 网络抖动一个恢复窗口
+_BACKOFF = (0.5, 1.5)
 
 
 class RemoteError(RuntimeError):
@@ -45,12 +48,23 @@ def _stream(table: str, model_id: str | None) -> dict:
     return {"table": table}
 
 
+def _body_hint(exc: urllib.error.HTTPError, limit: int = 120) -> str:
+    """5xx 的真实原因只在响应体里（如 Cloudflare 的 error code），截一段带进错误信息。"""
+    try:
+        raw = exc.read()
+    except Exception:  # noqa: BLE001 - 读不到响应体就只报状态码
+        return ""
+    text = raw.decode("utf-8", "replace").strip().replace("\n", " ")
+    return f" {text[:limit]}" if text else ""
+
+
 def _post(path: str, payload: dict) -> dict:
     url = (env.get("ZHSUB_SYNC_URL") or "").rstrip("/") + path
     token = env.get("ZHSUB_SYNC_TOKEN") or ""
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     last = "no response"
-    for _attempt in range(_ATTEMPTS):
+    hint = ""  # 响应体只有读一次才有内容（同一个 HTTPError 对象重试时已被消费）
+    for attempt in range(_ATTEMPTS):
         req = urllib.request.Request(  # noqa: S310 - URL 来自本机 .env
             url, data=body, method="POST",
             headers={"content-type": "application/json",
@@ -68,12 +82,15 @@ def _post(path: str, payload: dict) -> dict:
                 raise ValueError("响应 data 不是 JSON 对象")
             return data
         except urllib.error.HTTPError as exc:
-            last = f"HTTP {exc.code}"
+            hint = _body_hint(exc) or hint
+            last = f"HTTP {exc.code}{hint}"
             if 400 <= exc.code < 500:
                 raise RemoteError(f"{path}: {last}") from exc
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError,
                 socket.timeout, OSError, UnicodeDecodeError, ValueError) as exc:
             last = f"{type(exc).__name__}: {exc}"
+        if attempt + 1 < _ATTEMPTS:
+            time.sleep(_BACKOFF[min(attempt, len(_BACKOFF) - 1)])
     raise RemoteError(f"{path}: {last}（已尝试 {_ATTEMPTS} 次）")
 
 
