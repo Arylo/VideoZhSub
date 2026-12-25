@@ -18,9 +18,12 @@ import time
 import urllib.error
 import urllib.request
 
+from .. import __version__
 from ..utils import env
 
 CHUNK = 1000
+# 自报身份的 UA：默认的 Python-urllib UA 会被 Cloudflare Bot Fight Mode 拦成 403 error 1010
+USER_AGENT = f"zhsub/{__version__}"
 TIMEOUT = 120.0
 _ATTEMPTS = 3
 # 每次重试前的等待（最后一次重试后不等）：给瞬时 5xx / 网络抖动一个恢复窗口
@@ -68,7 +71,8 @@ def _post(path: str, payload: dict) -> dict:
         req = urllib.request.Request(  # noqa: S310 - URL 来自本机 .env
             url, data=body, method="POST",
             headers={"content-type": "application/json",
-                     "authorization": f"Bearer {token}"})
+                     "authorization": f"Bearer {token}",
+                     "user-agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
                 raw = resp.read()

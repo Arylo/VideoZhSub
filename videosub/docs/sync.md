@@ -171,6 +171,14 @@ ZHSUB_SYNC_TOKEN=<与 Cloudflare KV 里 token 同一个值>
 [`videosub-cf/README.md`](../../videosub-cf/README.md)。token 只在 KV 的 `token` 键，不进代码/日志/文档；
 轮换改 KV 即可，不用重新部署。
 
+### 云侧放行配置
+
+Cloudflare 的 Bot Fight Mode 会按客户端签名拦截 `Python-urllib` 默认 UA，返回 `403 error code: 1010`。放行配置：
+
+- 在承载 Worker 的 zone 上为 Worker 绑定自定义域名，并把 `.env` 的 `ZHSUB_SYNC_URL` 指向该域名（具体值见本机 `.env`）。
+- 该 zone 的 WAF 自定义规则表达式 `(http.host eq "<自定义域名>" and starts_with(lower(http.user_agent), "zhsub/"))`，动作为放行（跳过该 zone 的其余安全检查）。`starts_with(lower(http.user_agent), "zhsub/")` 对应客户端 UA `zhsub/<版本>`（版本取 `videosub/__init__.py`）的 `zhsub/` 前缀，`lower()` 忽略大小写；`http.host` 把规则限定在该自定义域名，`<自定义域名>` 换成实际绑定的域名。
+- `*.workers.dev` 子域由 Cloudflare 托管，无法配置 zone 级安全规则；只走 `workers.dev` 时不能按 UA 放行，只能改走自定义域名，或关闭该 zone 的 Bot Fight Mode。
+
 ## 代码与测试入口
 
 - 传输层：`videosub/services/remote.py`（`stat` / `pull` / `push`，超时重试与响应校验）。

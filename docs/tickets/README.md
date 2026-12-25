@@ -7,6 +7,7 @@
 | 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
 | --- | --- | --- | --- | --- |
 | [VZS-1](VZS-1/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-1/plan/PLAN-3.md) | 清理 0004 迁移保留的旧备份表 |
+| [VZS-2](VZS-2/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-2/plan/PLAN-1.md) | 远端同步请求被 Cloudflare 按客户端签名拦成 403 |
 | [VZS-3](VZS-3/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-3/plan/PLAN-1.md) | 远端同步 5xx 缺少响应体摘要与重试退避 |
 | [VZS-23](VZS-23/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-23/plan/PLAN-3.md) | 工单评论同时记录 Agent 名与模型名 |
 
@@ -14,7 +15,6 @@
 
 | 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
 | --- | --- | --- | --- | --- |
-| [VZS-2](VZS-2/TICKET.md) | ToDo | 未排期 | 无 | 远端同步请求被 Cloudflare 按客户端签名拦成 403 |
 | [VZS-4](VZS-4/TICKET.md) | ToDo | 未排期 | 无 | 推送分页过大触发 D1 单次调用语句上限 |
 | [VZS-5](VZS-5/TICKET.md) | ToDo | 未排期 | 无 | D1 写入配额耗尽时的错误语义与客户端停手 |
 | [VZS-6](VZS-6/TICKET.md) | ToDo | 未排期 | [PLAN-3](VZS-6/plan/PLAN-3.md) | 远端数据缺少按行清理的删除途径 |
