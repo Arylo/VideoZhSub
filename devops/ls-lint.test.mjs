@@ -83,6 +83,7 @@ test("ticket and milestone naming rules", () => {
       "docs/milestones/AGENTS.md",
       "docs/milestones/v0.1.0/",
       "docs/milestones/v0.1.0/MILESTONE.md",
+      "docs/milestones/v0.1.0/CHANGELOG.md",
       "docs/milestones/v12.34.56/plan/PLAN-9.md",
     ])
       check(path, true, docsFixture);
@@ -114,7 +115,9 @@ test("ticket and milestone naming rules", () => {
       "docs/milestones/v0.1/",
       "docs/milestones/v0.1.0.0/",
       "docs/milestones/v0.1.0/README.md",
+      "docs/milestones/v0.1.0/changelog.md",
       "docs/milestones/v0.1.0/MILESTONE.txt",
+      "docs/milestones/v0.1.0/CHANGELOG.txt",
       "docs/milestones/v0.1.0/PLAN-1.md",
       "docs/milestones/v0.1.0/plan/PLAN-0.md",
       "docs/milestones/v0.1.0/plan/PLAN-01.md",

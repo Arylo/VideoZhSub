@@ -38,7 +38,7 @@ ls:
     .*: exists:0
   docs/milestones/*:
     .dir: regex:v[0-9]+\.[0-9]+\.[0-9]+
-    .md: regex:MILESTONE
+    .md: regex:(MILESTONE|CHANGELOG)
     .: exists:0
     .*: exists:0
   docs/milestones/*/plan:
