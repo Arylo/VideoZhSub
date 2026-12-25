@@ -16,7 +16,7 @@
 
 | 工单 | 状态 | 目标版本 | 当前计划 | 标题 |
 | --- | --- | --- | --- | --- |
-| [VZS-5](VZS-5/TICKET.md) | ToDo | 未排期 | 无 | D1 写入配额耗尽时的错误语义与客户端停手 |
+| [VZS-5](VZS-5/TICKET.md) | Ready to Dev | 未排期 | [PLAN-7](VZS-5/plan/PLAN-7.md) | D1 写入配额耗尽时的错误语义与客户端停手 |
 | [VZS-6](VZS-6/TICKET.md) | ToDo | 未排期 | [PLAN-3](VZS-6/plan/PLAN-3.md) | 远端数据缺少按行清理的删除途径 |
 | [VZS-7](VZS-7/TICKET.md) | ToDo | 未排期 | 无 | 拆分翻译打分模块以支持多种打分方式 |
 | [VZS-8](VZS-8/TICKET.md) | ToDo | 未排期 | 无 | 支持更多 ASR 模型 |
