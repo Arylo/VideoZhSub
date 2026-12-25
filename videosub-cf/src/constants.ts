@@ -1,4 +1,6 @@
 export const MAX_BATCH = 1000;
+export const MAX_PUSH_ROWS = 250;
+export const MAX_REQUEST_ROWS = 1000;
 
 export const STREAM_TABLES = {
   LINE: "line",

@@ -51,6 +51,9 @@ TRANSFORMERS_OFFLINE = "TRANSFORMERS_OFFLINE"
 TRANSFORMERS_VERBOSITY = "TRANSFORMERS_VERBOSITY"
 GGML_VK_DISABLE_COOPMAT = "GGML_VK_DISABLE_COOPMAT"
 
+SYNC_CHUNK = "ZHSUB_SYNC_CHUNK"
+SYNC_PUSH_CHUNK = "ZHSUB_SYNC_PUSH_CHUNK"
+
 # ZHSUB_HOME 下的固定子目录名
 SUBDIRS = ("models", "cache", "work")
 
@@ -230,6 +233,10 @@ SPEC: tuple[dict, ...] = (
     {"group": "远端同步", "key": "ZHSUB_SYNC_TOKEN",
      "sample": "与 Cloudflare KV 里 token 一致", "default": "",
      "note": "拉取远端记忆库 / 回推新数据的鉴权 token"},
+    {"group": "远端同步", "key": SYNC_CHUNK, "sample": "1000", "default": "1000",
+     "note": "拉取每页行数；未设、空、非整数或非正数时回退默认值"},
+    {"group": "远端同步", "key": SYNC_PUSH_CHUNK, "sample": "250", "default": "250",
+     "note": "推送每页行数；未设、空、非整数或非正数时回退默认值"},
 )
 
 

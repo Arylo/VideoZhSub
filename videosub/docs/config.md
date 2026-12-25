@@ -58,8 +58,10 @@
 | `TRANSFORMERS_OFFLINE` | 1（同上） | 同上 |
 | `TRANSFORMERS_VERBOSITY` | critical | 压掉 transformers 的噪声日志 |
 | `GGML_VK_DISABLE_COOPMAT` | 1（走 Vulkan 时） | 部分 AMD 核显（RDNA3）开 coopmat 会崩，别设成 0；Metal 不读这个 |
-| `ZHSUB_SYNC_URL` | 空 | videosub-cf 地址；与 `ZHSUB_SYNC_TOKEN` 同时非空才启用远端同步 |
-| `ZHSUB_SYNC_TOKEN` | 空 | 拉取远端记忆库 / 回推新数据的鉴权 token |
+| `ZHSUB_SYNC_URL` |  | videosub-cf 地址；与 ZHSUB_SYNC_TOKEN 同时非空才启用远端同步 |
+| `ZHSUB_SYNC_TOKEN` |  | 拉取远端记忆库 / 回推新数据的鉴权 token |
+| `ZHSUB_SYNC_CHUNK` | 1000 | 拉取每页行数；未设、空、非整数或非正数时回退默认值 |
+| `ZHSUB_SYNC_PUSH_CHUNK` | 250 | 推送每页行数；未设、空、非整数或非正数时回退默认值 |
 
 ## `.env` 示例
 

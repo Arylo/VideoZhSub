@@ -21,7 +21,24 @@ import urllib.request
 from .. import __version__
 from ..utils import env
 
-CHUNK = 1000
+
+def _env_int(key: str, default: int) -> int:
+    """读正整数环境变量：未设、空、非整数或非正数时回退默认值。"""
+    text = (env.get(key) or "").strip()
+    if not (text.isascii() and text.isdigit()):
+        return default
+    value = int(text)
+    return value if value > 0 else default
+
+
+# 拉取分页（默认 1000，可由环境变量覆盖）
+CHUNK = _env_int(env.SYNC_CHUNK, 1000)
+# 推送分页比拉取小得多（默认 250，可由环境变量覆盖）：pushTr 一个 D1 batch 里 = 每行一条
+# tr upsert + 每个不同 line_id 一条 best upsert，语句数约为行数的两倍；D1 对单次调用的
+# 查询数有上限，默认值按容量余量取。
+PUSH_CHUNK = _env_int(env.SYNC_PUSH_CHUNK, 250)
+# 相邻两次 /sync/push 之间的间隔：连续大页推送会把服务端压出 500/503
+PUSH_GAP = 0.3
 # 自报身份的 UA：默认的 Python-urllib UA 会被 Cloudflare Bot Fight Mode 拦成 403 error 1010
 USER_AGENT = f"zhsub/{__version__}"
 TIMEOUT = 120.0
@@ -127,7 +144,7 @@ def stat(table: str, model_id: str | None = None, local_rev: str | None = None) 
 
 
 def pull(table: str, model_id: str | None, rev: str, cursor: str | None = None) -> dict:
-    """拉目标 rev 的一页（≤1000 行）；只有最后才返回 nextRev。"""
+    """拉目标 rev 的一页（≤ CHUNK 行，默认 1000）；只有最后才返回 nextRev。"""
     if not isinstance(rev, str) or not rev:
         raise ValueError("pull 需要 rev")
     payload = _stream(table, model_id)
@@ -137,7 +154,7 @@ def pull(table: str, model_id: str | None, rev: str, cursor: str | None = None) 
     data = _post("/sync/pull", payload)
     rows, nxt, next_rev = data.get("rows"), data.get("cursor"), data.get("nextRev")
     if not isinstance(rows, list) or len(rows) > CHUNK:
-        raise RemoteError("pull.rows 应为不超过 1000 行的数组")
+        raise RemoteError(f"pull.rows 应为不超过 {CHUNK} 行的数组")
     if any(not isinstance(row, dict) for row in rows):
         raise RemoteError("pull.rows 的元素应为对象")
     if nxt is not None and not isinstance(nxt, str):
@@ -150,11 +167,11 @@ def pull(table: str, model_id: str | None, rev: str, cursor: str | None = None) 
 
 
 def push(table: str, model_id: str | None, rows: list[dict]) -> dict:
-    """推一个流的一批（≤1000 行）；返回顶层 rev 和与输入等长、同序的 results。"""
+    """推一个流的一批（≤ CHUNK 行，默认 1000）；返回顶层 rev 和与输入等长、同序的 results。"""
     if table not in ("line", "tr"):
         raise ValueError("只有 line/tr 可以 push")
     if not isinstance(rows, list) or len(rows) > CHUNK:
-        raise ValueError("push 一批最多 1000 行")
+        raise ValueError(f"push 一批最多 {CHUNK} 行")
     payload = _stream(table, model_id)
     if table == "tr":
         payload["rows"] = [{**row, "score": _wire_score(row.get("score"))} for row in rows]

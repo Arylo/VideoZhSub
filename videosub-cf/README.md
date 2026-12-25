@@ -76,7 +76,7 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 流名（`source`）是 `line`、`best`、`model`、`tr:<modelId>`。`line` / `best` / `model` 各一条流；
 每个模型一条 `tr` 流。`tr` 的所有接口都必须带顶层 `modelId`，其它表不能带。
 
-每次推送里**实际发生写入**的行共用一个新分配的 ULID；请求最多 1000 行，所以一个 rev 最多覆盖这一批写入行。没有实际写入（全部 `unchanged`/`conflict`/`rejected` 或空批）就不发新 rev。`pull` 只返回**当前仍指向该 rev** 的行；已被新 rev 覆盖的行不出现在旧 rev 里，旧 rev 可以返回空 `rows`。因此不保存历史版本，也不需要回放旧内容。
+每次推送请求协议最多 1000 行，云端内部按每批最多 250 行顺序拆分写入。每个内部批里**实际发生写入**的行共用一个新分配的 ULID，不同批各自分配 rev；没有实际写入（全部 `unchanged`/`conflict`/`rejected` 或空批）就不发新 rev。`pull` 只返回**当前仍指向该 rev** 的行；已被新 rev 覆盖的行不出现在旧 rev 里，旧 rev 可以返回空 `rows`。因此不保存历史版本，也不需要回放旧内容。
 
 `tr` 合并规则（拉取应用和有效推送裁决共用）：`score` 高的胜出，历史 `NULL` 低于任何有分数的版本；同分比业务字段 `updated_at`，严格较新的胜；还相同则内容完全一致为 `unchanged`，否则保留服务端现有行。新推送的 `tr` 译文须至少含一个 Unicode 文字或数字（Letter / Number，`\p{L}` / `\p{N}`）；文字包括汉字、日文假名及各语种字母，不限英文。空串、纯空白、全标点、符号或表情逐行拒绝（`invalid_translation`），数字有效，不修改原文。译文有效后，只有有限数值且位于 `[0, 100]`（含端点，`0` 有效）的 `score` 才有效；缺失、`null`、非数值、`NaN`/`Infinity` 等非有限数和越界值都只拒绝该行（`invalid_score`），不参与合并，有效行照常处理；历史 `NULL` 行仍可拉取。`line` 同 id 但 `src_text` / `src_lang` / `tgt_lang` 不同是 `400`，整批不改写；只有 `created_at` 不同按 `unchanged` 处理并保留服务端原值。`best` 来自入口已校验通过的有效译文；无效译文不落入 `tr`，也不触发 best 重算。重算只从 `score` 有限且位于 `[0, 100]` 的 `tr` 中择优：最高 `score`，同分取 `updated_at` 较新，仍相同保留当前 best；还没有 best 时按确定的 `model_id` 顺序。只有最佳行实际变化才更新该 best 的 rev；同一批 tr 引起的全部 best 变化共用一个新 `best` rev，不变就不发 rev。
 
@@ -155,7 +155,7 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 
 ### `POST /sync/push`
 
-只接受 `line` 或 `tr`。请求一次一个流、一批至多 1000 行；空数组合法但无写入。
+只接受 `line` 或 `tr`。请求一次一个流、最多 1000 行，超过协议上限返回 `400`；空数组合法但无写入。请求超过 250 行（`MAX_PUSH_ROWS`，与客户端推送分页默认一致）时，云端按每批最多 250 行顺序拆分写入，每批独立事务并各自分配 rev，回执按请求顺序合并返回。
 
 ```json
 {"table":"line","rows":[{"id":"...","src_text":"...","src_lang":"ja","tgt_lang":"zh","created_at":1767225600}]}
@@ -200,14 +200,12 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 
 - `results` 与请求 `rows` 等长且顺序对应；每项含 `id`（line 的 `id` 或 tr 的 `line_id`）、
   `status`（`written|unchanged|conflict|rejected`）、`rev`，仅 `rejected` 另带 `reason`。不返回胜出行内容；冲突行要用它的 `rev` 另行 `pull` 当前值。
-- `written`：这次确有插入或实际更新，得到批次的新 rev；本批所有 `written` 行共用返回的顶层 `rev`。
+- `written`：这次确有插入或实际更新，得到所在内部批的新 rev；同一内部批的 `written` 行共用一个 rev，不同批各自分配 rev。
 - `unchanged`：同样的内容已在服务端，返回它原来的 `rev`；不产生新 rev。
 - `conflict`：新值不能覆盖现有服务端版本，返回服务端当前胜出行的 `rev`；不写入、不产生新 rev。
 - `rejected`：`line` 的无效原文（`invalid_source`）或无效语言（`invalid_language`）；`tr` 的无效译文（`invalid_translation`）或无效分数（`invalid_score`）。`line` 先检查原文再检查语言；`tr` 先检查译文再检查分数。被拒行的 `rev` 为 `null`，不写该行或重算 best、不发 rev，也不要求客户端回拉；不拒绝整批，其它有效行照常处理。
-- 顶层 `rev` 是本次新写入的批次编号；全部 `unchanged`/`conflict`/`rejected` 或空批时为 `null`。**客户端须逐条处理回执；仅 `written` / `unchanged` 按 `results[i].rev` 写回，`conflict` 留作补拉线索，`rejected` 不写回编号；不能把顶层 rev 套给所有行。**
-- 同一事务内完成数据行（含 `line` 的写入前冲突校验）、`best` 重算、相关 `best` 行及其 rev、`rev` 表元数据；
-  任意一步失败全部回滚。`line` 批内有冲突（包括并发写入造成的冲突）时返回 `400`、整批不落库、不发 rev。
-  重复推同一内容不会新发编号。
+- 顶层 `rev` 取最后一个产生写入的内部批次编号；全部批次均为 `unchanged`/`conflict`/`rejected` 或无写入时为 `null`。**客户端须逐条处理回执；仅 `written` / `unchanged` 按 `results[i].rev` 写回，`conflict` 留作补拉线索，`rejected` 不写回编号；不能把顶层 rev 套给所有行。**
+- 每个内部批在各自的 D1 batch 事务内完成数据行（含 `line` 的写入前冲突校验）、`best` 重算、相关 `best` 行及其 rev、`rev` 表元数据；任意一步失败该批全部回滚。`line` 批内有冲突（包括并发写入造成的冲突）时返回 `400`、该批不落库、不发 rev。**跨批非原子**：请求超过 250 行时，若后续批失败返回错误，先前已提交批次不回滚；这是已知限制。恢复时按原样重推整批是幂等的（已写入且内容相同的行返回 `unchanged` 并带回原 rev），冲突行按现有 rev 另行 `pull` 后修正。重复推同一内容不会新发编号。
 
 ## 客户端调用次序
 
@@ -223,8 +221,13 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
   `src/utils/context.ts` 的 `getContext()` / `getEnv()` / `getDB()` / `getKV()` 读取请求上下文和绑定；
   服务函数不接收 db/binding 参数，直接调用 `src/db/index.ts` 的 `getDatabase()`（基于 `getDB()`）。
 - 读取、按类型取行和推送写入都用 Drizzle（`src/db/schema/*.ts`、`src/services/pull.ts`、
-  `src/services/revs.ts`、`src/services/push.ts`）。`push` 用 `insert`、`onConflictDoUpdate` 和必要的
-  `sql` 片段表达条件写入，把原子更新和 best 重算放进同一个 Drizzle `db.batch()`。
+  `src/services/revs.ts`、`src/services/push.ts`）。`push` 先按表解析校验整次请求，再按
+  `MAX_PUSH_ROWS`（250）切片逐批顺序调用单批写入；每批各自执行一个 Drizzle `db.batch()`，
+  用 `insert`、`onConflictDoUpdate` 和必要的 `sql` 片段表达条件写入。`tr` 写入与 `best` 重算
+  都按整批 JSON（`json_each`）合并为单条批量语句：本批行 upsert 仍只在分数更高或同分更新时间
+  更新时覆盖，本批全部 `line_id` 的 best 用窗口函数一次择优并只更新实际变化的行；语句数不随
+  行数线性增长。两条 `rev` insert 与按 `READ_CHUNK` 分块的 readback 仍在同一事务批次中；
+  顶层 `rev` 取最后一个非空批次编号。
 - 服务端只在 D1 保存当前行与 `rev` 元数据；不保存历史快照，不按时间窗口分片，不提供旧 `/check` 接口。
 - KV 只保存 `token`。`GET /health`、`POST /sync/stat`、`POST /sync/pull`、`POST /sync/push` 是全部路由。
 - 测试：所有测试文件都用 `.test.ts` 后缀。`test/*.test.ts` 是走 Worker HTTP 壳的集成测试；只测单个源文件的单元测试放在源文件隔壁的 `<同名>.test.ts`

@@ -1,4 +1,4 @@
-import { MAX_BATCH } from "../constants";
+import { MAX_REQUEST_ROWS } from "../constants";
 import { BadRequest } from "../utils/errors";
 
 export type LineInput = {
@@ -48,8 +48,8 @@ function number(row: Record<string, unknown>, key: string, where: string): numbe
 
 function array(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new BadRequest("rows: expected array");
-  if (value.length > MAX_BATCH) {
-    throw new BadRequest(`rows: at most ${MAX_BATCH} rows per request`);
+  if (value.length > MAX_REQUEST_ROWS) {
+    throw new BadRequest(`rows: at most ${MAX_REQUEST_ROWS} rows per request`);
   }
   return value;
 }

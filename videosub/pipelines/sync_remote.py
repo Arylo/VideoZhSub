@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 
 from filelock import FileLock
@@ -156,15 +157,16 @@ def _push_pending(mem: Memory, table: str, model_id: str | None,
             return 0
         written = 0
         after = ""
+        pushed = False
         while True:
             if table == "line":
-                rows = mem.pending_lines(after, remote.CHUNK)
+                rows = mem.pending_lines(after, remote.PUSH_CHUNK)
             else:
-                rows = mem.pending_trs(str(model_id), after, remote.CHUNK)
+                rows = mem.pending_trs(str(model_id), after, remote.PUSH_CHUNK)
             if not rows:
                 return written
             last_id = str(rows[-1]["id" if table == "line" else "line_id"])
-            full_page = len(rows) == remote.CHUNK
+            full_page = len(rows) == remote.PUSH_CHUNK
             if table == "tr":
                 rows = [row for row in rows
                         if (str(model_id), row["line_id"]) not in mem.sync_deferred
@@ -176,6 +178,9 @@ def _push_pending(mem: Memory, table: str, model_id: str | None,
                     return written
                 after = last_id
                 continue
+            if pushed:
+                time.sleep(remote.PUSH_GAP)
+            pushed = True
             result = remote.push(table, model_id, rows)
             key = "id" if table == "line" else "line_id"
             ids = [str(row[key]) for row in rows]

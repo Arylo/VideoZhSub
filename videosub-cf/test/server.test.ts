@@ -191,7 +191,7 @@ describe("HTTP 外壳", () => {
     }
   });
 
-  it("拒绝坏 JSON、未知表、缺 modelId、非法行和超过 1000 行的批次", async () => {
+  it("拒绝坏 JSON、未知表、缺 modelId、非法行和超过 1000 行的请求", async () => {
     const badJson = await post("/sync/stat", "{");
     expect(badJson.status).toBe(400);
     expect(await badJson.json()).toEqual({
@@ -212,6 +212,15 @@ describe("HTTP 外壳", () => {
         await post("/sync/push", {
           table: "line",
           rows: Array.from({ length: 1001 }, (_, i) => lineRow(`L${i}`)),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post("/sync/push", {
+          table: "tr",
+          modelId: "m1",
+          rows: Array.from({ length: 1001 }, (_, i) => trRow(`L${i}`)),
         })
       ).status,
     ).toBe(400);
@@ -981,6 +990,59 @@ describe("push tr 的冲突裁决", () => {
     ]);
     expect(await count("rev", "rev = ?", rev ?? "")).toBe(1);
   });
+
+  it("多行多 line 批量 tr 与 best 重算：并列保当前 best，混合回执同序", async () => {
+    const m1Base = await pushRows("tr", [
+      trRow("L1", { score: 0.8, updated_at: 10, text: "base" }),
+      trRow("L2", { score: 0.6, updated_at: 10, text: "m1-l2" }),
+    ]);
+    const m1Rev = m1Base.rev as string;
+    const bestRev1 = (await statFor("best")).nextRev as string;
+    const m2L1 = await pushRows("tr", [trRow("L1", { score: 0.8, updated_at: 10, text: "m2-tie" })], "m2");
+    expect(m2L1.results[0]?.status).toBe("written");
+    expect((await statFor("best", bestRev1)).nextRev).toBeNull();
+    const m2L2 = await pushRows("tr", [trRow("L2", { score: 0.9, updated_at: 10, text: "m2-high" })], "m2");
+    expect(m2L2.results[0]?.status).toBe("written");
+    const bestRev2 = (await statFor("best", bestRev1)).nextRev as string;
+
+    const batch = await pushRows("tr", [
+      trRow("L1", { score: 0.8, updated_at: 10, text: "base" }),
+      trRow("L2", { score: 0.1, updated_at: 99, text: "lower" }),
+      trRow("L3", { score: 0.95, updated_at: 5, text: "new-l3" }),
+      trRow("L4", { score: 0.5, updated_at: 10, text: "new-l4" }),
+      trRow("BAD_SCORE", { score: null }),
+      trRow("BAD_TEXT", { text: "……😀" }),
+    ]);
+    expect(batch.rev).toBeTruthy();
+    expect(batch.rev).not.toBe(m1Rev);
+    expect(batch.results).toEqual([
+      { id: "L1", status: "unchanged", rev: m1Rev },
+      { id: "L2", status: "conflict", rev: m1Rev },
+      { id: "L3", status: "written", rev: batch.rev },
+      { id: "L4", status: "written", rev: batch.rev },
+      { id: "BAD_SCORE", status: "rejected", reason: "invalid_score", rev: null },
+      { id: "BAD_TEXT", status: "rejected", reason: "invalid_translation", rev: null },
+    ]);
+    const bestRev3 = (await statFor("best", bestRev2)).nextRev as string;
+    expect(bestRev3).toBeTruthy();
+    expect(await all("SELECT line_id, model_id, text, score, rev FROM best ORDER BY line_id")).toEqual([
+      { line_id: "L1", model_id: "m1", text: "base", score: 0.8, rev: bestRev1 },
+      { line_id: "L2", model_id: "m2", text: "m2-high", score: 0.9, rev: bestRev2 },
+      { line_id: "L3", model_id: "m1", text: "new-l3", score: 0.95, rev: bestRev3 },
+      { line_id: "L4", model_id: "m1", text: "new-l4", score: 0.5, rev: bestRev3 },
+    ]);
+    expect(await all("SELECT line_id, model_id, score FROM tr ORDER BY line_id, model_id")).toEqual([
+      { line_id: "L1", model_id: "m1", score: 0.8 },
+      { line_id: "L1", model_id: "m2", score: 0.8 },
+      { line_id: "L2", model_id: "m1", score: 0.6 },
+      { line_id: "L2", model_id: "m2", score: 0.9 },
+      { line_id: "L3", model_id: "m1", score: 0.95 },
+      { line_id: "L4", model_id: "m1", score: 0.5 },
+    ]);
+    expect(await count("rev", "source = ?", "tr:m1")).toBe(2);
+    expect(await count("rev", "source = ?", "tr:m2")).toBe(2);
+    expect(await count("rev", "source = ?", "best")).toBe(3);
+  });
 });
 
 describe("派生 best 与非 tr 流", () => {
@@ -1120,29 +1182,159 @@ describe("原子性与最大批次", () => {
     expect(await count("rev")).toBe(0);
   });
 
-  it("一次 1000 条 tr 与随之更新的 best 在同一批次成功", async () => {
-    const rows = Array.from({ length: 1000 }, (_, i) =>
+  it("tr push 的 D1 batch 语句数按批固定，不随行数线性增长", async () => {
+    const originalBatch = env.DB.batch.bind(env.DB);
+    const statementCounts: number[] = [];
+    const counting = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (statements: Parameters<D1Database["batch"]>[0]) => {
+            statementCounts.push(statements.length);
+            return originalBatch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    let rows: ReturnType<typeof trRow>[] = [];
+    const countingApp = new Hono<{ Bindings: Env }>();
+    countingApp.use(contextStorage());
+    countingApp.post("/push", async () => {
+      await push({ table: "tr", source: "tr:count-model", modelId: "count-model" }, rows);
+      return new Response(null, { status: 204 });
+    });
+    rows = Array.from({ length: 5 }, (_, i) => trRow(`C${i}`));
+    expect((await countingApp.request("/push", { method: "POST" }, { DB: counting, KV: env.KV })).status).toBe(204);
+    rows = Array.from({ length: 250 }, (_, i) => trRow(`D${i}`));
+    expect((await countingApp.request("/push", { method: "POST" }, { DB: counting, KV: env.KV })).status).toBe(204);
+    // 每条语句按批固定：1 条 tr 批量 upsert + 1 条 best 批量重算 + 2 条 rev insert，加上按 90 行分块的 readback。
+    expect(statementCounts).toEqual([5, 7]);
+  }, 30_000);
+
+  it("一次 250 条 tr 与随之更新的 best 在同一批次成功", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) =>
       trRow(`BULK-${String(i).padStart(4, "0")}`, { score: 0.5 + (i % 5) / 10 }),
     );
     const pushed = await pushRows("tr", rows, "bulk-model");
     expect(pushed.rev).toBeTruthy();
-    expect(pushed.results).toHaveLength(1000);
+    expect(pushed.results).toHaveLength(250);
     expect(pushed.results.every((result) => result.status === "written")).toBe(true);
     expect(pushed.results.every((result) => result.rev === pushed.rev)).toBe(true);
-    expect(await count("tr", "model_id = ?", "bulk-model")).toBe(1000);
-    expect(await count("best")).toBe(1000);
+    expect(await count("tr", "model_id = ?", "bulk-model")).toBe(250);
+    expect(await count("best")).toBe(250);
     expect(await count("rev", "source = ?", "tr:bulk-model")).toBe(1);
     expect(await count("rev", "source = ?", "best")).toBe(1);
   }, 30_000);
 
-  it("一次 1000 条 line 推送成功并逐条返回 written", async () => {
-    const rows = Array.from({ length: 1000 }, (_, i) => lineRow(`BULK-LINE-${String(i).padStart(4, "0")}`));
+  it("一次 250 条 line 推送成功并逐条返回 written", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => lineRow(`BULK-LINE-${String(i).padStart(4, "0")}`));
     const pushed = await pushRows("line", rows);
     expect(pushed.rev).toBeTruthy();
-    expect(pushed.results).toHaveLength(1000);
+    expect(pushed.results).toHaveLength(250);
     expect(pushed.results.every((result) => result.status === "written")).toBe(true);
     expect(pushed.results.every((result) => result.rev === pushed.rev)).toBe(true);
-    expect(await count("line")).toBe(1000);
+    expect(await count("line")).toBe(250);
     expect(await count("rev", "source = ?", "line")).toBe(1);
+  }, 30_000);
+
+  it.each([300, 600])(
+    "%i 条 tr 请求按 250 行分批写入并合并回执",
+    async (total) => {
+      const modelId = `bulk-batch-${total}`;
+      const rows = Array.from({ length: total }, (_, i) =>
+        trRow(`TR-${String(i).padStart(4, "0")}`, { score: 0.5 + (i % 5) / 10, updated_at: 10 + i }),
+      );
+      const pushed = await pushRows("tr", rows, modelId);
+      expect(pushed.rev).toBeTruthy();
+      expect(pushed.results).toHaveLength(total);
+      expect(pushed.results.map((result) => result.id)).toEqual(rows.map((row) => row.line_id));
+      expect(pushed.results.every((result) => result.status === "written")).toBe(true);
+
+      const batchCount = Math.ceil(total / 250);
+      const batchRevs: string[] = [];
+      for (let start = 0; start < total; start += 250) {
+        const end = Math.min(start + 250, total);
+        const batchRev = pushed.results[start]?.rev;
+        expect(batchRev).toEqual(expect.any(String));
+        expect(pushed.results.slice(start, end).every((result) => result.rev === batchRev)).toBe(true);
+        if (!batchRevs.includes(batchRev as string)) batchRevs.push(batchRev as string);
+      }
+      expect(batchRevs).toHaveLength(batchCount);
+      expect(new Set(pushed.results.map((result) => result.rev))).toEqual(new Set(batchRevs));
+      expect(pushed.rev).toBe(pushed.results[total - 1]?.rev);
+      expect(pushed.rev).toBe(batchRevs[batchCount - 1]);
+
+      expect(await count("tr", "model_id = ?", modelId)).toBe(total);
+      expect(await count("best")).toBe(total);
+      expect(await count("rev", "source = ?", `tr:${modelId}`)).toBe(batchCount);
+      expect(await count("rev", "source = ?", "best")).toBe(batchCount);
+      expect(
+        await all<{ matched: number }>(
+          `SELECT COUNT(*) AS matched
+         FROM tr JOIN best ON tr.line_id = best.line_id
+         WHERE tr.model_id = ? AND best.model_id = tr.model_id
+           AND best.text = tr.text AND best.score = tr.score`,
+          modelId,
+        ),
+      ).toEqual([{ matched: total }]);
+    },
+    60_000,
+  );
+
+  it("300 条 line 请求按 250 行分批写入，顶层 rev 取最后写入批", async () => {
+    const rows = Array.from({ length: 300 }, (_, i) => lineRow(`LINE-${String(i).padStart(4, "0")}`));
+    const pushed = await pushRows("line", rows);
+    expect(pushed.rev).toBeTruthy();
+    expect(pushed.results).toHaveLength(300);
+    expect(pushed.results.map((result) => result.id)).toEqual(rows.map((row) => row.id));
+    expect(pushed.results.every((result) => result.status === "written")).toBe(true);
+
+    const firstBatchRev = pushed.results[0]?.rev as string;
+    const secondBatchRev = pushed.results[250]?.rev as string;
+    expect(firstBatchRev).toBeTruthy();
+    expect(secondBatchRev).toBeTruthy();
+    expect(secondBatchRev).not.toBe(firstBatchRev);
+    expect(pushed.results.slice(0, 250).every((result) => result.rev === firstBatchRev)).toBe(true);
+    expect(pushed.results.slice(250).every((result) => result.rev === secondBatchRev)).toBe(true);
+    expect(pushed.rev).toBe(secondBatchRev);
+
+    expect(await count("line")).toBe(300);
+    expect(await count("rev", "source = ?", "line")).toBe(2);
+    const stored = await all<{ rev: string; n: number }>("SELECT rev, COUNT(*) AS n FROM line GROUP BY rev");
+    expect(new Map(stored.map((row) => [row.rev, row.n]))).toEqual(
+      new Map([
+        [firstBatchRev, 250],
+        [secondBatchRev, 50],
+      ]),
+    );
+  }, 30_000);
+
+  it("最后一批无写入时顶层 rev 保留前一个写入批，全部无写入时为 null", async () => {
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      trRow(`TAIL-${String(i).padStart(4, "0")}`, i < 250 ? {} : { score: null }),
+    );
+    const pushed = await pushRows("tr", rows, "tail-model");
+    expect(pushed.results).toHaveLength(300);
+    expect(pushed.results.slice(0, 250).map((result) => result.status)).toEqual(Array(250).fill("written"));
+    expect(pushed.results.slice(0, 250).every((result) => result.rev === pushed.rev)).toBe(true);
+    expect(pushed.results.slice(250)).toEqual(
+      rows.slice(250).map((row) => ({ id: row.line_id, status: "rejected", reason: "invalid_score", rev: null })),
+    );
+    expect(await count("rev", "source = ?", "tr:tail-model")).toBe(1);
+    expect(await count("rev", "source = ?", "best")).toBe(1);
+
+    const rejectedRows = Array.from({ length: 300 }, (_, i) => ({
+      ...lineRow(`NO-WRITE-${String(i).padStart(4, "0")}`),
+      src_text: "！？",
+    }));
+    const none = await pushRows("line", rejectedRows);
+    expect(none.rev).toBeNull();
+    expect(none.results).toEqual(
+      rejectedRows.map((row) => ({ id: row.id, status: "rejected", reason: "invalid_source", rev: null })),
+    );
+    expect(await count("line")).toBe(0);
+    expect(await count("rev", "source = ?", "line")).toBe(0);
   }, 30_000);
 });
