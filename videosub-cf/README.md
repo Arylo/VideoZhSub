@@ -99,6 +99,48 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 `400 {"status":400,"message":"<具体原因>","data":null}`。`tr` 推送中的无效译文字符串及无效 `score` 是例外：按下述规则逐行拒绝，不整批 `400`；非字符串 `text` 仍属畸形字段。顶层 `table` 为 `line|tr|best|model` 之一。
 业务行的 `created_at` / `updated_at` 是 Unix 秒，可为小数；`rev.created_at` 是服务端记录编号创建时间的 Unix 整数毫秒。行字段用 snake_case。
 
+### 错误信封与 D1 每日配额
+
+成功响应与既有 `400` / `401` / `404` / `500` 响应保持原样（没有 `code`）。配额错误沿用错误信封并
+固定 JSON 键顺序 `status`、`message`、`code`、`data`。Worker 会把 D1 免费版每日配额耗尽识别为终态：
+HTTP 状态码 `429`，信封 `status` 为数字 `429`，`code` 为 `"d1_daily_quota_exceeded"`，`data` 为
+`null`，不新增 `Retry-After` 或其它自定义重置响应头。读写共用同一个 `code`，只由 `message` 区分：
+
+```text
+{"status":429,"message":"D1 free tier daily row write limit reached; resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded","data":null}
+```
+
+读配额只把 `message` 中的 `write` 换成 `read`：
+
+```text
+{"status":429,"message":"D1 free tier daily row read limit reached; resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded","data":null}
+```
+
+写配额响应体是 156 字节、读配额是 155 字节（UTF-8，紧凑 JSON，无空格）。所有经过 Worker `onError`
+的 D1 每日配额异常都按此返回，不限于 `/sync/push`：`/sync/stat`、`/sync/pull` 也可能撞上读配额或
+当日已有写入限额。`onError` 只按官方错误原文识别，不把 `7500`、`overloaded`、超时、`SQLITE_BUSY`、
+约束失败、存储上限或一般 `D1_ERROR` 当作配额；这些未处理异常仍是 `500 internal_error`，其它状态码
+保持不变。
+
+Cloudflare Workers Free 的 D1 配额是账户级：**rows written 100,000/天、rows read 5,000,000/天**
+（2026-12-26 核对，最新数值以 [D1 Pricing](https://developers.cloudflare.com/d1/platform/pricing/) 为准）。
+每天 **UTC 00:00（北京时间 08:00）**重置。写入按被 `INSERT` / `UPDATE` / `DELETE` 写到的行计，更新
+索引列也会额外计行；一次 250 行 `tr` push 还会写 `best`、`rev`，实际 rows written 高于待推行数。
+免费版触达限额后所有 D1 查询失败直到次日 UTC 00:00，所以读配额耗尽也可能在 push 时出现；配额是否
+按失败回滚的行计费官方未说明，本服务不依赖这一点，也不主动计数或预检。Paid 计划没有每日硬停。
+
+配额失败可能发生在多批 push 的后续批：此前已提交批次的写入与 rev 保留，失败批回滚，整个响应是上面的
+`429` 错误信封且没有 `results` 回执；跨批仍非原子，后续重跑沿用下文的幂等重推规则。客户端如何识别与
+停手见 [`videosub/docs/sync.md`](../videosub/docs/sync.md)。旧 Worker 的 `500` 对新客户端仍是普通
+服务端错误；旧客户端收到 `429` 按普通 4xx 立即失败，不重试。两侧可独立回滚。
+
+本地 Vitest/Miniflare 的 D1 是单个本地 SQLite，无法复现 Cloudflare 账户级免费版每日计数、耗尽后的
+真实报错文本与全查询失败行为；`test/server.test.ts` 在本地 Hono 应用中给测试 `env.DB` 的
+`prepare` / `batch` 注入模拟的官方 `D1_ERROR`（含 `workerd` 的 `cause` 包装），并用 `Proxy` 包装
+`env.DB.batch` 让首批真实提交、第二批抛写配额错误；`src/utils/d1-quota.test.ts` 另用表驱动单测
+覆盖官方原文与负例。这些测试验证全局 `onError`、精确 429 响应与多批部分成功，不代表线上已实际
+耗尽配额。
+
 ### `POST /sync/stat`
 
 ```json
@@ -206,6 +248,7 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 - `rejected`：`line` 的无效原文（`invalid_source`）或无效语言（`invalid_language`）；`tr` 的无效译文（`invalid_translation`）或无效分数（`invalid_score`）。`line` 先检查原文再检查语言；`tr` 先检查译文再检查分数。被拒行的 `rev` 为 `null`，不写该行或重算 best、不发 rev，也不要求客户端回拉；不拒绝整批，其它有效行照常处理。
 - 顶层 `rev` 取最后一个产生写入的内部批次编号；全部批次均为 `unchanged`/`conflict`/`rejected` 或无写入时为 `null`。**客户端须逐条处理回执；仅 `written` / `unchanged` 按 `results[i].rev` 写回，`conflict` 留作补拉线索，`rejected` 不写回编号；不能把顶层 rev 套给所有行。**
 - 每个内部批在各自的 D1 batch 事务内完成数据行（含 `line` 的写入前冲突校验）、`best` 重算、相关 `best` 行及其 rev、`rev` 表元数据；任意一步失败该批全部回滚。`line` 批内有冲突（包括并发写入造成的冲突）时返回 `400`、该批不落库、不发 rev。**跨批非原子**：请求超过 250 行时，若后续批失败返回错误，先前已提交批次不回滚；这是已知限制。恢复时按原样重推整批是幂等的（已写入且内容相同的行返回 `unchanged` 并带回原 rev），冲突行按现有 rev 另行 `pull` 后修正。重复推同一内容不会新发编号。
+- D1 每日配额耗尽也属于上述后续批失败：Worker 返回 `429` 固定配额信封（见「错误信封与 D1 每日配额」），不返回已提交批次的 `results`；先前批次的写入和 rev 保留，客户端下一轮可从已提交的 rev 恢复，未提交尾批按待推集合继续。
 
 ## 客户端调用次序
 
@@ -232,3 +275,5 @@ D1/KV 的首次创建、远端迁移和 `token` 写入仍按上面的命令手�
 - KV 只保存 `token`。`GET /health`、`POST /sync/stat`、`POST /sync/pull`、`POST /sync/push` 是全部路由。
 - 测试：所有测试文件都用 `.test.ts` 后缀。`test/*.test.ts` 是走 Worker HTTP 壳的集成测试；只测单个源文件的单元测试放在源文件隔壁的 `<同名>.test.ts`
   （如 `src/utils/context.test.ts`）。Vitest + `@cloudflare/vitest-plugin`，迁移由 `test/apply-migrations.ts` 灌入。
+  D1 配额分类器与固定 payload 的单元测试在 `src/utils/d1-quota.test.ts`；全局 `onError` 的 429、非配额
+  500 与多批部分成功在 `test/server.test.ts` 中通过注入模拟 D1 错误验证（见上文本地限制）。

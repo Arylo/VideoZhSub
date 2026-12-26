@@ -78,6 +78,7 @@ def main() -> int:
                 best_pipeline.repair_local(mem)
                 if not started:
                     log("启动同步失败；本次不推送（本地无效评分的清理已按启动规则执行）")
+                    sync_remote.quota_notice_once(mem)
                     return 1
                 sent_lines = sync_remote.push_lines(mem, rejects)
                 sent_trs = 0
@@ -91,8 +92,13 @@ def main() -> int:
             return 1
     finally:
         mem.close()
-    log(f"推送 line {sent_lines} 行、tr {sent_trs} 行；收尾 best 拉取 {pulled_best} 行"
-        + ("（部分失败，本地待推编号保留为空）" if failed else ""))
+    if failed:
+        suffix = ("（D1 配额用尽，见上方提示）" if mem.quota_exceeded
+                  else "（部分失败，本地待推编号保留为空）")
+    else:
+        suffix = ""
+    log(f"推送 line {sent_lines} 行、tr {sent_trs} 行；收尾 best 拉取 {pulled_best} 行" + suffix)
+    sync_remote.quota_notice_once(mem)
     return 1 if failed else 0
 
 

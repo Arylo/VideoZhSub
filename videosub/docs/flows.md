@@ -20,20 +20,28 @@ flowchart TD
     CHILD --> STAGE["steps.process<br/>prepare → load_segments → clean → translate → write_outputs"]
     STAGE --> NEXT["本视频报告成功 / 失败"]
     NEXT --> PSYNC{"父进程持有记忆库？"}
-    PSYNC -- 是 --> PUSH["父进程按顺序推待推 line<br/>→ 各最终模型 tr → 处理冲突线索<br/>失败之后不再发推送请求"]
-    PUSH --> FINISH["finish：先按条件拉 best<br/>再按快照清理被拒的无效原文及关联行、清理无效译文<br/>给无效评分译文补分，最后统一重算本地 best；补分行下轮再推"]
+    PSYNC -- 是 --> PUSH["父进程按顺序推待推 line<br/>→ 各最终模型 tr → 处理冲突线索<br/>失败之后不再发推送请求；配额失败立即完整提示一次"]
+    PUSH --> FINISH["finish：先按条件拉 best<br/>再按快照清理被拒的无效原文及关联行、清理无效译文<br/>给无效评分译文补分，最后统一重算本地 best；补分行下轮再推<br/>配额停手时不发远端请求，只按需幂等兜底提示"]
     FINISH --> LOOP
     PSYNC -- 否 --> LOOP
 ```
 
  - 主进程启动同步的顺序是 `model → line → best → 本轮实际用到的各模型 tr`；同步不可用或失败
-   （包括取锁失败）时只关闭本轮推送，本地翻译照常继续。详细状态见 [远端同步](sync.md)。
+   （包括取锁失败）时只关闭本轮推送，本地翻译照常继续。云端每日配额耗尽时客户端一次即停、
+   不重试也不自动恢复，停手发生在同步锁内，本轮后续推送、补拉和收尾都不再发请求；首个失败立即
+   完整提示一次，收尾只做幂等兜底。配额状态与恢复见 [远端同步](sync.md#配额耗尽)，云端契约只在
+   [云端 README](../../videosub-cf/README.md)。
 - 每个顶层视频（只有一个时也一样）固定单独起子进程，没有关闭隔离的开关；`--child` 只是内部
   工人标记。子进程沿用父进程最终选定的 engines / polish 与复译方案，只读写本地库
   （`transport_ok` 始终为 `False`），把显存和推理后端状态全部归还后再处理下一个。
 - 子进程退出后（无论退出码），父进程按共享库中待推的行推 line、按最终模型列表推 tr 并处理
-  冲突线索；任一步失败就停止后续推送，后续子进程仍照常本地翻译、也照常按本地规则写 best。
+  冲突线索；任一步拿到同步锁后失败就停止后续推送，后续子进程仍照常本地翻译、也照常按本地规则写 best。
+  同步锁本身不可用时只跳过当前这一步并记日志，不停手，后续同步步骤仍会尝试。
+  配额失败同样停手且已有本地翻译不受影响，但额外置 `quota_exceeded`，同一进程里已在等同步锁的
+  线程取得锁后也直接返回；第一批已成功写回编号且本轮未改动的行不算待推，其余待推行原地保留。
 - 启动推送后若队列为空，父进程在返回前仍执行同步收尾：处理冲突线索，并按启动时对 `line` 的拒收回执拉取 best、复核清理。
+  零目标早退不启动子进程或翻译；若启动同步已因配额停手，提示在失败时已立即输出，早退出口只做
+  幂等兜底，主程序退出码仍按视频成功/失败数决定。
 - 每个阶段返回“跳过 / 失败”时停止当前视频的后续阶段。`--print-models`、`--memory-report`、
   `--fix-scores`、`--clean-work` 等在进入队列前就提前返回。
 
@@ -128,19 +136,19 @@ flowchart TD
     A([主进程启动或 cli/sync.py]) --> EN{"ZHSUB_SYNC_URL 与 TOKEN 都非空？"}
     EN -- 否 --> SKIP([跳过同步])
     EN -- 是 --> START["startup：拿同步锁并重置本轮状态<br/>按 model → line → best → 本轮实际模型 tr 逐流处理"]
-    START --> FLOW["本地游标 = 该流账本最新 origin=pull 的 rev；首跳用 stat 取下一条"]
+    START --> FLOW["本地游标 = 该流账本最新 origin=pull 的 rev；首跳用 stat 取下一条<br/>配额错误不重试不等待，在锁内停手"]
     FLOW --> Q{"还有下一跳 nextRev？"}
     Q -- 否 --> DONE["该流走完；还有流就继续"]
     Q -- 是 --> KNOWN{"本地账本已有这个 rev？"}
     KNOWN -- 是 --> SKIPREV["不 pull，只推进本次内存游标<br/>再 stat 取下一条"] --> Q
     KNOWN -- 否 --> PULL["同一个 rev 分页 pull，所有页先收集在内存"]
     PULL --> OK{"全部分页成功？"}
-    OK -- 否 --> FAIL["丢弃整条 rev，不应用半条<br/>启动同步失败：本轮不推送"]
+    OK -- 否 --> FAIL["丢弃整条 rev，不应用半条<br/>启动同步失败：本轮不推送<br/>配额失败在释放同步锁前置停手状态，并立即完整提示一次"]
     OK -- 是 --> APPLY["一个 SQLite 事务<br/>应用整条 rev 的行 + 记 origin=pull 账本"] --> Q
     DONE --> ALL{"所有启动流都成功？"}
     ALL -- 是 --> READY([transport_ok：本轮可推送])
     ALL -- 否 --> FAIL
-    FAIL --> DEGRADE([翻译继续；本轮不推送；本地 best 仍按规则可写])
+    FAIL --> DEGRADE([主流程翻译继续、CLI 不启动翻译；本轮不推送不补拉<br/>配额停手后不自动恢复；本地 best 仍按规则可写])
 ```
 
 启动拉取包含最终选中的翻译引擎（含 polish）。取锁或任一拉取步骤失败都进入失败分支，
@@ -149,6 +157,11 @@ flowchart TD
 并移动该流的本地游标。best 流拉到的新远端修订直接覆盖本地，不比较分数；没有新修订时保留
 本地 best。主流程的父进程在启动同步调用之后（同步未启用或失败也执行）调用 best 管线一次：
 先删除无效译文及耗时，再重置无效评分，最后统一重算相关 best；子进程不重复清理。单次网络请求 120 秒超时、首次加最多两次重试，4xx 不重试。
+配额耗尽单独识别、恰好尝试一次且零等待；`startup` 的读/写失败都在持有同步锁时置位停手状态，
+释放后等待同一把锁的线程会复查并早退。首个配额失败在 `_log_stop` 立即输出完整提示一次，
+`quota_notice_once` 只做幂等兜底；只有下一次 `startup` 的 `_reset` 或新进程才清状态，运行跨过
+每日重置点也不会自动续传。客户端流程见 [远端同步](sync.md#配额耗尽)，协议细节只在
+[云端 README](../../videosub-cf/README.md) 维护。
 
 ### 5.2 子进程退出后的推送、冲突与收尾
 
@@ -156,7 +169,7 @@ flowchart TD
 flowchart TD
     A([启动同步成功]) --> B["翻译前先推送所有待推 line<br/>按主键分批，每批 ≤ 1000 行"]
     B --> BC{"全部成功？"}
-    BC -- 否 --> STOP["push_failed：本轮不再推送<br/>后续视频仍逐个起子进程本地翻译<br/>待推行 rev 保持 NULL、本地 best 照常写"]
+    BC -- 否 --> STOP["停手：push_failed / quota_exceeded<br/>本轮不再推送、补拉、finish 远端请求<br/>配额失败立即完整提示一次；后续视频仍逐个起子进程本地翻译<br/>待推行 rev 保持 NULL、本地 best 照常写"]
     BC -- 是 --> WAIT["父进程为当前视频启动子进程<br/>子进程只做本地流程并落库，不接远端传输"]
     WAIT --> EXIT["子进程退出（成功或失败）"]
     EXIT --> PUSH["父进程 push_lines →<br/>按最终模型列表（含 polish）逐个 push_trs →<br/>repair_conflicts"]
@@ -187,9 +200,14 @@ flowchart TD
 拒收结算统一由 `pipelines/push_remote_reject.py` 的 `RejectRun` 承载：主流程父进程每次运行创建一个（手动同步同样创建），并传给同一轮的 `push_lines` / `push_trs` / `finish`；子进程不创建。`push` 收到 `rejected` 只登记提交快照与延后键，`finish` 在成功拉取 best 后调用 `settle()` 依次完成上述清理、补分和一次 best 重算。
 `push` 永远不推进本地拉取游标。每个子进程退出后（无论退出码），父进程都按同一顺序同步：
 先推待推 line，再按最终模型列表逐个推 tr，最后 `repair_conflicts`。子进程的 `transport_ok=False`，
-只读写本地库。一旦 `push_failed`，后续同步入口直接早退、不再发请求，本轮也不做最终 best 拉取；
+只读写本地库。一旦 `push_failed`（含配额停手），后续同步入口直接早退、不再发请求，本轮也不做最终 best 拉取；
 后续子进程仍照常翻译并写本地 best。`repair_conflicts` 沿冲突 rev 的 nextRev 只补拉目标行、
-不写账本、不动 localRev；失败同样停止后续推送。`cli/sync.py` 走这一套顺序：启动拉取 →
+不写账本、不动 localRev；拿到锁后失败同样停止后续推送。配额停手与普通失败的置位都只发生在 `_sync_guard`
+持有同步锁的正文内，同步锁本身不可用不置位；`_mark_stopped` 不打印；入口外层不再重设标志，只记日志并返回失败。`_log_stop`
+首次识别时立即输出完整配额提示并置 `quota_notice_shown`，主流程正常收尾、零目标早退与 CLI 两个
+出口都只由同一把提示锁保护的 `quota_notice_once` 幂等兜底，配额汇总与续传说明见
+[远端同步](sync.md#配额耗尽)；协议只在 [云端 README](../../videosub-cf/README.md)。
+`cli/sync.py` 走这一套顺序：启动拉取 →
 `push_lines` → 对选定模型逐个 `push_trs` → `repair_conflicts` → `finish`；选项与退出码见
 [远端同步](sync.md#手动-cli)。
 
