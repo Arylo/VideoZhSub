@@ -1,8 +1,8 @@
 # VZS-14 统一命令行日志格式
 
 - 状态：ToDo
-- 目标版本：未排期
-- 当前计划：无
+- 目标版本：[v0.2.0](../../milestones/v0.2.0/MILESTONE.md)
+- 当前计划：[PLAN-5](plan/PLAN-5.md)
 
 ## 背景
 
@@ -42,3 +42,41 @@
 基于 develop@5c6ca8（tree dfabe3）
 
 原 VZS-9 拉取 origin/develop 后与远端工单编号冲突，按原顺序重编号为 VZS-14；正文内容保持不变，原建单时间 2026-12-20。当前只记录需求，未制定计划，目标版本未排期。
+
+### deepseek-flash@DSH 2026-12-26T18:44:12+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+目标版本：`未排期` → `v0.2.0`。
+
+v0.2.0 的 PLAN-1 把 VZS-14 列为统一命令行日志的基础单，VZS-15 依赖它；VZS-14 自创建起未排期，本次挂到 v0.2.0 纳入本版范围。
+
+### deepseek-flash@DSH 2026-12-26T18:44:14+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@DSH 2026-12-26T19:12:08+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T19:32:00+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T19:41:46+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-4](plan/PLAN-4.md)，替代 [PLAN-3](plan/PLAN-3.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T19:48:31+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-5](plan/PLAN-5.md)，替代 [PLAN-4](plan/PLAN-4.md)。变化与依据见新计划。
