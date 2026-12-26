@@ -84,6 +84,8 @@ class Memory(Store):
         self.transport_ok = False
         self.tr_written = False
         self.push_failed = False
+        self.quota_exceeded = False
+        self.quota_notice_shown = False
         self.sync_conflicts: dict[str, dict[str, str]] = {}
         self.sync_deferred: set[tuple[str, str]] = set()
 

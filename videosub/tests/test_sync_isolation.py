@@ -35,9 +35,12 @@ class SyncLockFailureTests(SyncLocalBase):
         self.mem.tr_written = False
         self.mem.sync_conflicts = {}
 
-    def _assert_stopped(self):
-        self.assertFalse(self.mem.transport_ok)
-        self.assertTrue(self.mem.push_failed)
+    def _assert_lock_failure_does_not_stop(self):
+        # 拿锁本身失败走不到远端：外层只记日志，不置停手状态（PLAN-7 §4）。
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
         self.assertEqual(self.fake.stats, [])
         self.assertEqual(self.fake.pulls, [])
         self.assertEqual(self.fake.pushes, [])
@@ -45,32 +48,32 @@ class SyncLockFailureTests(SyncLocalBase):
     def test_startup_lock_failure_returns_false_without_network(self):
         self._healthy()
         self.assertFalse(sync_remote.startup(self.mem, ["m1"]))
-        self._assert_stopped()
+        self._assert_lock_failure_does_not_stop()
 
     def test_push_lines_lock_failure_is_swallowed(self):
         self.add_line()
         self._healthy()
         self.assertEqual(sync_remote.push_lines(self.mem), 0)
-        self._assert_stopped()
+        self._assert_lock_failure_does_not_stop()
 
     def test_push_trs_lock_failure_is_swallowed(self):
         lid = self.add_line()
         self.add_tr(lid, model_id="m1")
         self._healthy()
         self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
-        self._assert_stopped()
+        self._assert_lock_failure_does_not_stop()
 
     def test_repair_conflicts_lock_failure_is_swallowed(self):
         self.mem.sync_conflicts = {"tr:m1": {"line-1": "S1"}}
         self._healthy()
         self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
-        self._assert_stopped()
+        self._assert_lock_failure_does_not_stop()
 
     def test_finish_lock_failure_is_swallowed(self):
         self.mem.tr_written = True
         self._healthy()
         self.assertEqual(sync_remote.finish(self.mem, time.time() - 1), 0)
-        self._assert_stopped()
+        self._assert_lock_failure_does_not_stop()
 
     def test_manual_sync_cli_reports_lock_failure_without_traceback(self):
         path = Path(__file__).resolve().parents[2] / "cli" / "sync.py"
@@ -230,7 +233,7 @@ class IsolatedMainTests(SyncLocalBase):
         return lid
 
     def _run_main(self, opts, *, targets=("a.mp4", "b.mp4"), child_fn=None,
-                  process_fn=None):
+                  process_fn=None, out=None):
         from videosub.services import asr, llm
 
         child = mock.Mock(side_effect=child_fn)
@@ -262,7 +265,7 @@ class IsolatedMainTests(SyncLocalBase):
             stack.enter_context(mock.patch.object(asr, "gpu_backend", return_value="cpu"))
             stack.enter_context(mock.patch.object(llm, "release_llm"))
             stack.enter_context(mock.patch("atexit.register"))
-            stack.enter_context(redirect_stdout(io.StringIO()))
+            stack.enter_context(redirect_stdout(out if out is not None else io.StringIO()))
             rc = main.run(opts)
         return rc, child, process
 
@@ -506,6 +509,306 @@ class IsolatedMainTests(SyncLocalBase):
         self.assertFalse(self.mem.tr_written)
         self.assertEqual(self.fake.stats, [])
         self.assertEqual(self.fake.pushes, [])
+
+    def test_parent_quota_push_notifies_once_while_translation_continues(self):
+        seen = []
+
+        def push_handler(table, model_id, rows):
+            if table == "tr":
+                raise self.fake.QuotaExceededError("/sync/push", "write")
+            return self._push_written_rows(table, model_id, rows)
+
+        self.fake.push_handler = push_handler
+
+        def child_fn(src, opts, index, total, **kwargs):
+            seen.append((index, self.mem.quota_exceeded))
+            self._child_rows(index)
+            return 0
+
+        out = io.StringIO()
+        rc, child, process = self._run_main(
+            self._opts(), child_fn=child_fn, out=out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [(1, False), (2, True)])
+        self.assertEqual(child.call_count, 2)
+        process.assert_not_called()
+        self.assertEqual([(t, m) for t, m, _rows in self.fake.pushes], [
+            ("line", None), ("tr", self.hy_id),
+        ])
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertTrue(self.mem.quota_notice_shown)
+        self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 2)
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM tr WHERE rev IS NOT NULL").fetchone()[0], 0)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertLess(text.index(notice), text.index("完成:"))
+        self.assertNotIn("本地翻译继续", text)
+        self.assertIn(
+            f"[同步] 推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
+            text)
+        self.assertNotIn("本地翻译继续", text)
+
+    def test_zero_target_startup_quota_notifies_once_and_exits_zero(self):
+        def stat_handler(table, model_id, local_rev):
+            if table == "model":
+                raise self.fake.QuotaExceededError("/sync/stat", "read")
+            return None
+
+        self.fake.stat_handler = stat_handler
+        out = io.StringIO()
+        rc, child, process = self._run_main(
+            self._opts(), targets=(), out=out)
+        self.assertEqual(rc, 0)
+        child.assert_not_called()
+        process.assert_not_called()
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertTrue(self.mem.quota_notice_shown)
+        self.assertEqual(self.fake.pushes, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(len(self.fake.stats), 1)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertLess(text.index(notice), text.index("没有需要处理的视频"))
+        self.assertIn(
+            "[同步] 启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送", text)
+        self.assertNotIn("本地翻译继续", text)
+        self.assertNotIn("None", text)
+
+    def test_normal_finish_fallback_prints_once_after_completion_line(self):
+        self.fake.push_handler = self._push_written_rows
+
+        def child_fn(src, opts, index, total, **kwargs):
+            self._child_rows(index)
+            self.mem.quota_exceeded = True
+            self.mem.quota_notice_shown = False
+            return 0
+
+        out = io.StringIO()
+        rc, child, process = self._run_main(
+            self._opts(), targets=("a.mp4",), child_fn=child_fn, out=out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(child.call_count, 1)
+        process.assert_not_called()
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertTrue(self.mem.quota_exceeded)
+        self.assertTrue(self.mem.quota_notice_shown)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertLess(text.index("完成:"), text.index(notice))
+
+    def test_zero_target_finish_fallback_prints_once_after_zero_line(self):
+        def stat_handler(table, model_id, local_rev):
+            if table == "model":
+                self.mem.quota_exceeded = True
+                self.mem.quota_notice_shown = False
+            return None
+
+        self.fake.stat_handler = stat_handler
+        out = io.StringIO()
+        rc, child, process = self._run_main(
+            self._opts(), targets=(), out=out)
+        self.assertEqual(rc, 0)
+        child.assert_not_called()
+        process.assert_not_called()
+        self.assertTrue(self.mem.quota_exceeded)
+        self.assertTrue(self.mem.quota_notice_shown)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertLess(text.index("没有需要处理的视频"), text.index(notice))
+        self.assertNotIn("本地翻译继续", text)
+
+    def test_successful_run_has_no_quota_notice(self):
+        self.fake.push_handler = self._push_written_rows
+
+        def child_fn(src, opts, index, total, **kwargs):
+            self._child_rows(index)
+            return 0
+
+        out = io.StringIO()
+        rc, child, process = self._run_main(
+            self._opts(), targets=("only.mp4",), child_fn=child_fn, out=out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(child.call_count, 1)
+        process.assert_not_called()
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
+        self.assertNotIn("D1 每日免费配额已用尽", out.getvalue())
+
+
+class SyncCliQuotaTests(SyncLocalBase):
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeApi()
+        self.use_fake(self.fake)
+        from videosub.modelhub import catalog
+
+        self.hy_id = catalog.model_id("hy_mt")
+        from cli import sync as cli_sync
+
+        self.cli = cli_sync
+
+    def _run_cli(self, out):
+        argv = ["sync.py", "--db", str(self.db_path), "--model", "hy_mt"]
+        with mock.patch.object(remote, "enabled", return_value=True), \
+                mock.patch.object(sys, "argv", argv), redirect_stdout(out):
+            return self.cli.main()
+
+    def _written(self, table, model_id, rows):
+        rev = f"P{len(self.fake.pushes)}"
+        key = "id" if table == "line" else "line_id"
+        return {"rev": rev, "results": [
+            {"id": str(row[key]), "status": "written", "rev": rev} for row in rows]}
+
+    def _seed_pending(self):
+        lid = self.add_line("a", "原文a")
+        self.add_tr(lid, model_id=self.hy_id, engine="hy_mt",
+                    text="本地译文", score=90.0, updated=20.0)
+        return lid
+
+    def test_cli_startup_quota_prints_once_and_returns_one(self):
+        self._seed_pending()
+        self.fake.stat_handler = lambda table, *_a: (
+            (_ for _ in ()).throw(self.fake.QuotaExceededError("/sync/stat", "read"))
+            if table == "model" else None)
+        out = io.StringIO()
+        code = self._run_cli(out)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertIn("启动同步失败；本次不推送", text)
+        self.assertLess(text.index(notice), text.index("启动同步失败；本次不推送"))
+        self.assertIn(
+            "[同步] 启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送", text)
+        self.assertNotIn("本地翻译继续", text)
+        self.assertEqual(self.fake.pushes, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(len(self.fake.stats), 1)
+        self.assertEqual(len(self.mem.pending_lines()), 1)
+        self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 1)
+
+    def test_cli_push_quota_uses_quota_summary_suffix_and_returns_one(self):
+        lid = self._seed_pending()
+
+        def push_handler(table, model_id, rows):
+            if table == "tr":
+                raise self.fake.QuotaExceededError("/sync/push", "write")
+            return self._written(table, model_id, rows)
+
+        self.fake.push_handler = push_handler
+        out = io.StringIO()
+        code = self._run_cli(out)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertIn(
+            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）", text)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", text)
+        self.assertLess(text.index(notice), text.index("推送 line 1 行"))
+        self.assertIn(
+            f"[同步] 推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
+            text)
+        self.assertNotIn("本地翻译继续", text)
+        self.assertEqual([t for t, _m, _rows in self.fake.pushes], ["line", "tr"])
+        self.assertEqual(self.mem.pending_lines(), [])
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs(self.hy_id)], [lid])
+        self.assertIsNone(self.tr_row(lid, self.hy_id)[2])
+
+    def test_cli_non_quota_failure_keeps_old_suffix_and_no_notice(self):
+        lid = self._seed_pending()
+
+        def push_handler(table, model_id, rows):
+            if table == "tr":
+                raise self.fake.RemoteError("tr push failed")
+            return self._written(table, model_id, rows)
+
+        self.fake.push_handler = push_handler
+        out = io.StringIO()
+        code = self._run_cli(out)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        self.assertEqual(text.count(sync_remote.quota_notice()), 0)
+        self.assertNotIn("D1 每日免费配额已用尽", text)
+        self.assertIn(
+            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（部分失败，本地待推编号保留为空）",
+            text)
+        self.assertNotIn("（D1 配额用尽，见上方提示）", text)
+        self.assertIn(
+            f"[同步] 推送 tr:{self.hy_id}失败，本轮不再推送：RemoteError: tr push failed",
+            text)
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs(self.hy_id)], [lid])
+
+    def test_cli_success_returns_zero_without_quota_text(self):
+        self._seed_pending()
+        self.fake.push_handler = self._written
+        out = io.StringIO()
+        code = self._run_cli(out)
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertNotIn("D1 每日免费配额已用尽", text)
+        self.assertNotIn("D1 配额用尽", text)
+        self.assertNotIn("部分失败", text)
+        self.assertIn(
+            "推送 line 1 行、tr 1 行；收尾 best 拉取 0 行", text)
+        self.assertEqual(self.mem.pending_lines(), [])
+        self.assertEqual(self.mem.pending_trs(self.hy_id), [])
+
+    def test_cli_started_false_fallback_prints_once_after_short_log(self):
+        def fake_startup(mem, models):
+            mem.quota_exceeded = True
+            mem.quota_notice_shown = False
+            return False
+
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "startup", side_effect=fake_startup):
+            code = self._run_cli(out)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertIn("启动同步失败；本次不推送", text)
+        self.assertLess(text.index("启动同步失败；本次不推送"), text.index(notice))
+        self.assertNotIn("本地翻译继续", text)
+        self.assertNotIn("None", text)
+        self.assertEqual(self.fake.pushes, [])
+        self.assertEqual(self.fake.stats, [])
+
+    def test_cli_summary_fallback_prints_once_after_summary(self):
+        self._seed_pending()
+        self.fake.push_handler = self._written
+
+        def fake_push_trs(mem, model_id, rejects=None):
+            mem.quota_exceeded = True
+            mem.quota_notice_shown = False
+            mem.push_failed = True
+            return 0
+
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "push_trs", side_effect=fake_push_trs):
+            code = self._run_cli(out)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        notice = sync_remote.quota_notice()
+        self.assertEqual(text.count(notice), 1)
+        self.assertIn(
+            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）", text)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", text)
+        self.assertLess(text.index("推送 line 1 行"), text.index(notice))
+        self.assertNotIn("本地翻译继续", text)
+        self.assertEqual([t for t, _m, _rows in self.fake.pushes], ["line"])
+        self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 1)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ Drizzle 负责读写与推送的原子事务；D1 保存业务数据，KV 只保
 flowchart LR
     subgraph CLIENT["本机 Python 客户端（可选）"]
         CSYNC["pipelines/sync_remote.py<br/>拉取时机、账本、冲突修复"]
-        CREMOTE["services/remote.py<br/>urllib · 120 秒超时 · 重试"]
+        CREMOTE["services/remote.py<br/>urllib · 120 秒超时 · 重试 · 配额一次识别"]
     end
 
     subgraph WORKER["Cloudflare Worker<br/>src/index.ts"]
@@ -91,14 +91,14 @@ JSON 对象，解析和类型由 Hono 提供，三个控制器用 `c.req.valid("
 
 ## 中间件与错误
 
-| 层                     | 作用                                                                                                                                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contextStorage`       | 最先注册；把本次请求的 Hono Context 放进 `AsyncLocalStorage`。请求内任意深度用 `getContext()` / `getEnv()` / `getDB()` / `getKV()`（`src/utils/context.ts`）取上下文和绑定，不必逐层传 `c`；只在请求内有值 |
-| `requestId`            | 沿用调用方的 `X-Request-Id` 或生成一个，并在响应中返回                                                                                                                                                     |
-| `logger`               | 输出方法、路径、状态、耗时；不打印请求体或鉴权头                                                                                                                                                           |
-| `etag`                 | 条件 GET 支持；当前仅作用于 `/health`                                                                                                                                                                      |
-| `auth`                 | 挂在 `/sync/*`；从请求的 Bearer token 与 KV 的 `token` 键比较，支持逗号/换行分隔的轮换 token                                                                                                               |
-| `notFound` / `onError` | 所有响应统一为 `{status,message,data}`：未匹配路由 `404`、坏 JSON/校验错误 `400`、未处理异常 `500`，失败时 `data:null`；HTTP 状态码与 `status` 一致                                                        |
+| 层                     | 作用                                                                                                                                                                                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contextStorage`       | 最先注册；把本次请求的 Hono Context 放进 `AsyncLocalStorage`。请求内任意深度用 `getContext()` / `getEnv()` / `getDB()` / `getKV()`（`src/utils/context.ts`）取上下文和绑定，不必逐层传 `c`；只在请求内有值                                                                   |
+| `requestId`            | 沿用调用方的 `X-Request-Id` 或生成一个，并在响应中返回                                                                                                                                                                                                                       |
+| `logger`               | 输出方法、路径、状态、耗时；不打印请求体或鉴权头                                                                                                                                                                                                                             |
+| `etag`                 | 条件 GET 支持；当前仅作用于 `/health`                                                                                                                                                                                                                                        |
+| `auth`                 | 挂在 `/sync/*`；从请求的 Bearer token 与 KV 的 `token` 键比较，支持逗号/换行分隔的轮换 token                                                                                                                                                                                 |
+| `notFound` / `onError` | 未匹配路由 `404`、坏 JSON/校验错误 `400` 沿用原错误信封。`onError` 交给 `src/utils/error-handler.ts`：D1 每日读/写配额耗尽经 `src/utils/d1-quota.ts` 分类，按 README 的固定配额契约返回；其它未处理异常仍为统一 `500` 错误信封，失败时 `data:null`。错误契约只在 README 维护 |
 
 `contextStorage` 依赖 Workers 的 `AsyncLocalStorage`；`wrangler.toml` 的
 `compatibility_date = "2026-12-01"` 已默认启用 Node.js 兼容，不需要额外加
@@ -113,16 +113,18 @@ KV 不保存业务数据，D1 也不缓存 token；D1 中是可直接查询/更�
 
 ## 代码边界与测试
 
-| 位置                             | 内容                                                                                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/index.ts`                   | 组装 Hono 应用、挂中间件与路由、统一 404/异常                                                                                              |
-| `src/controllers/`               | `health` 与同步接口的薄控制器                                                                                                              |
-| `src/services/`                  | `streams` / `revs` / `pull` / `push.validators` / `push`，协议语义与数据选择都在这里                                                       |
-| `src/db/schema/`                 | 五张 D1 表的 Drizzle 定义；`src/db/index.ts` 提供 `database()` 与请求级 `getDatabase()`                                                    |
-| `src/middlewares/`、`src/utils/` | 鉴权、日志、请求号、ETag、`jsonBody`；错误类型、token 校验、请求上下文 helper（`getContext/getEnv/getDB/getKV`）                           |
-| `migrations/`、`wrangler.toml`   | D1 迁移与 Worker/D1/KV 绑定配置                                                                                                            |
-| `test/server.test.ts`            | Vitest 跑在 workerd + Miniflare 中，验证鉴权、校验、分页、冲突、best、回滚和最大批次                                                       |
-| `src/utils/context.test.ts`      | `context.ts` 的单文件单元测试：验证 `getContext()` 跨 `await` 保持同一请求、并发隔离、`getDB()`/`getKV()` 取到当前绑定，以及请求外无上下文 |
+| 位置                             | 内容                                                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`                   | 组装 Hono 应用、挂中间件与路由、统一 404，并把未处理异常交给全局错误处理器                                                                                        |
+| `src/controllers/`               | `health` 与同步接口的薄控制器                                                                                                                                     |
+| `src/services/`                  | `streams` / `revs` / `pull` / `push.validators` / `push`，协议语义与数据选择都在这里                                                                              |
+| `src/db/schema/`                 | 五张 D1 表的 Drizzle 定义；`src/db/index.ts` 提供 `database()` 与请求级 `getDatabase()`                                                                           |
+| `src/middlewares/`、`src/utils/` | 鉴权、日志、请求号、ETag、`jsonBody`；错误类型、`error-handler.ts`、D1 配额分类器 `d1-quota.ts`、token 校验、请求上下文 helper（`getContext/getEnv/getDB/getKV`） |
+| `migrations/`、`wrangler.toml`   | D1 迁移与 Worker/D1/KV 绑定配置                                                                                                                                   |
+| `test/server.test.ts`            | Vitest 跑在 workerd + Miniflare 中，验证鉴权、校验、分页、冲突、best、回滚、最大批次，以及注入读/写配额错误时的路由信封和多批部分成功后停手                       |
+| `src/utils/context.test.ts`      | `context.ts` 的单文件单元测试：验证 `getContext()` 跨 `await` 保持同一请求、并发隔离、`getDB()`/`getKV()` 取到当前绑定，以及请求外无上下文                        |
+| `src/utils/d1-quota.test.ts`     | `classifyD1Quota` 的表驱动单元测试：官方读/写原文、cause 链、大小写与负例                                                                                         |
 
 接口字段、错误正文、合并规则和部署步骤只在 [README](../README.md) 维护；客户端状态机与重试/账本见
-[本地同步文档](../../videosub/docs/sync.md)。
+[本地同步文档](../../videosub/docs/sync.md)。生产配额耗尽只能由官方错误原文/路由注入测试验证，
+本地 Miniflare 不证明生产配额文案；配额客户端流程（一次识别、锁内停手、提示与续传）只在本地同步文档说明。

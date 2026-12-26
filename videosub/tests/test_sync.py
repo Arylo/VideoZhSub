@@ -6,12 +6,14 @@ import http.client
 import importlib
 import io
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +29,7 @@ class FakeApi:
     CHUNK = remote.CHUNK
     PUSH_GAP = 0  # 测试不等推送间隔
     RemoteError = remote.RemoteError
+    QuotaExceededError = remote.QuotaExceededError
 
     @property
     def PUSH_CHUNK(self):
@@ -463,6 +466,196 @@ class RemoteHttpTests(unittest.TestCase):
                 with self.assertRaises(remote.RemoteError):
                     remote.stat("line")
                 self.assertEqual(call.call_count, 3)
+
+
+
+    # ---- D1 每日配额：客户端传输层一次识别、零重试 ----
+    QUOTA_BODY = {
+        "write": (b'{"status":429,"message":"D1 free tier daily row write limit reached; '
+                  b'resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded",'
+                  b'"data":null}'),
+        "read": (b'{"status":429,"message":"D1 free tier daily row read limit reached; '
+                 b'resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded",'
+                 b'"data":null}'),
+    }
+
+    class SingleReadBody:
+        """一次性响应流：第二次 read 直接让测试失败。"""
+
+        def __init__(self, data: bytes):
+            self.data = data
+            self.reads = 0
+
+        def read(self, *args, **kwargs):
+            self.reads += 1
+            if self.reads > 1:
+                raise AssertionError("response body read more than once")
+            return self.data
+
+        def close(self):
+            pass
+
+    def _http_error(self, code: int, body: bytes, reason: str = "err"):
+        return urllib.error.HTTPError("https://sync.invalid", code, reason, {}, self.SingleReadBody(body))
+
+    def test_quota_contract_body_lengths_are_exact(self):
+        self.assertEqual(len(self.QUOTA_BODY["write"]), 156)
+        self.assertEqual(len(self.QUOTA_BODY["read"]), 155)
+
+    def test_quota_exception_is_remote_error_with_fixed_text(self):
+        self.assertTrue(issubclass(remote.QuotaExceededError, remote.RemoteError))
+        for kind, text in (("write", "D1 每日免费配额已用尽（写入配额）"),
+                           ("read", "D1 每日免费配额已用尽（读取配额）")):
+            with self.subTest(kind=kind):
+                err = remote.QuotaExceededError("/sync/push", kind)
+                self.assertIsInstance(err, remote.RemoteError)
+                self.assertEqual(err.quota, kind)
+                self.assertEqual(err.path, "/sync/push")
+                self.assertEqual(str(err), text)
+                self.assertNotIn("None", str(err))
+        for quota in (None, "", "both", "unknown"):
+            with self.subTest(quota=quota):
+                err = remote.QuotaExceededError("/sync/stat", quota)
+                self.assertIsNone(err.quota)
+                self.assertEqual(str(err), "D1 每日免费配额已用尽")
+                self.assertNotIn("None", str(err))
+
+    def test_quota_429_write_and_read_for_stat_pull_push_calls_once_and_never_sleeps(self):
+        calls = (
+            ("stat", lambda: remote.stat("line")),
+            ("pull", lambda: remote.pull("line", None, "R1")),
+            ("push", lambda: remote.push("line", None, [])),
+        )
+        # 即使分页被调大，配额识别仍只在 _post 里做一次判断，不影响尝试次数。
+        with mock.patch.object(remote, "CHUNK", 1000), mock.patch.object(remote, "PUSH_CHUNK", 1000):
+            for kind in ("write", "read"):
+                for name, invoke in calls:
+                    with self.subTest(kind=kind, call=name):
+                        remote.time.sleep.reset_mock()
+                        err = self._http_error(429, self.QUOTA_BODY[kind], "Too Many Requests")
+                        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err) as call:
+                            with self.assertRaises(remote.QuotaExceededError) as caught:
+                                invoke()
+                        self.assertEqual(call.call_count, 1)
+                        self.assertEqual(err.fp.reads, 1)
+                        remote.time.sleep.assert_not_called()
+                        exc = caught.exception
+                        self.assertIsInstance(exc, remote.RemoteError)
+                        self.assertEqual(exc.quota, kind)
+                        self.assertEqual(exc.path, "/sync/" + name)
+                        expected = "D1 每日免费配额已用尽（写入配额）" if kind == "write" \
+                            else "D1 每日免费配额已用尽（读取配额）"
+                        self.assertEqual(str(exc), expected)
+                        self.assertNotIn("HTTP 429", str(exc))
+                        self.assertNotIn("daily row", str(exc))
+
+    def test_quota_type_unknown_still_stops_with_generic_text(self):
+        bodies = (
+            b'{"status":429,"message":"D1 free tier quota reached","code":"d1_daily_quota_exceeded","data":null}',
+            b'{"status":429,"code":"d1_daily_quota_exceeded","data":null}',
+            b'{"status":429,"message":null,"code":"d1_daily_quota_exceeded","data":null}',
+            b'{"status":429,"message":["daily row write limit"],"code":"d1_daily_quota_exceeded","data":null}',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                remote.time.sleep.reset_mock()
+                err = self._http_error(429, body)
+                with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err) as call:
+                    with self.assertRaises(remote.QuotaExceededError) as caught:
+                        remote.stat("line")
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(err.fp.reads, 1)
+                remote.time.sleep.assert_not_called()
+                self.assertIsNone(caught.exception.quota)
+                self.assertEqual(str(caught.exception), "D1 每日免费配额已用尽")
+                self.assertNotIn("None", str(caught.exception))
+
+    def test_ordinary_429_or_non_matching_body_is_not_quota(self):
+        bodies = (
+            b'{"status":429,"message":"D1 free tier daily row write limit reached","data":null}',
+            b'{"status":429,"message":"D1 free tier daily row write limit reached","code":"other_code","data":null}',
+            b'{"status":429,"message":"D1 free tier daily row write limit reached","code":null,"data":null}',
+            b'{"status":500,"message":"internal_error","data":null}',
+            b'{"status":"429","message":"quota","code":"d1_daily_quota_exceeded","data":null}',
+            b'{"status":true,"message":"quota","code":"d1_daily_quota_exceeded","data":null}',
+            b'{"status":429,"message":"quota","code":"D1_DAILY_QUOTA_EXCEEDED","data":null}',
+            b'[{"status":429,"code":"d1_daily_quota_exceeded"}]',
+            b'"d1_daily_quota_exceeded"',
+            b'<html><body>429 Too Many Requests</body></html>',
+            b'{"status":429,"code":',
+            b'',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                remote.time.sleep.reset_mock()
+                err = self._http_error(429, body)
+                with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err) as call:
+                    with self.assertRaises(remote.RemoteError) as caught:
+                        remote.stat("line")
+                self.assertNotIsInstance(caught.exception, remote.QuotaExceededError)
+                self.assertEqual(type(caught.exception), remote.RemoteError)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(err.fp.reads, 1)
+                remote.time.sleep.assert_not_called()
+                text = str(caught.exception)
+                self.assertIn("/sync/stat: HTTP 429", text)
+                self.assertNotIn("配额", text)
+                expected_hint = body.decode("utf-8", "replace").strip().replace("\n", " ")[:120]
+                self.assertEqual(text, f"/sync/stat: HTTP 429 {expected_hint}" if expected_hint
+                                 else "/sync/stat: HTTP 429")
+
+    def test_http_500_with_quota_envelope_is_still_retried_three_times(self):
+        errors = [self._http_error(500, self.QUOTA_BODY["write"], "Internal Server Error") for _ in range(3)]
+        remote.time.sleep.reset_mock()
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=errors) as call:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.stat("line")
+        self.assertEqual(call.call_count, 3)
+        self.assertEqual(remote.time.sleep.call_args_list, [mock.call(0.5), mock.call(1.5)])
+        self.assertNotIsInstance(caught.exception, remote.QuotaExceededError)
+        text = str(caught.exception)
+        self.assertEqual(errors[0].fp.reads, 1)
+        body_text = self.QUOTA_BODY["write"].decode("utf-8")
+        self.assertEqual(text, f"/sync/stat: HTTP 500 {body_text[:120]}（已尝试 3 次）")
+        self.assertIn('{"status":429', text)
+        self.assertNotIn("D1 每日免费配额已用尽", text)
+
+    def test_200_success_envelope_with_quota_like_fields_is_not_quota(self):
+        body = self.Response(
+            '{"status":200,"message":"ok","code":"d1_daily_quota_exceeded","data":{"nextRev":"R1"}}')
+        with mock.patch.object(remote.urllib.request, "urlopen", return_value=body) as call:
+            self.assertEqual(remote.stat("line"), "R1")
+        self.assertEqual(call.call_count, 1)
+
+    def test_body_hint_is_pure_over_already_read_bytes(self):
+        self.assertEqual(remote._body_hint(b""), "")
+        self.assertEqual(remote._body_hint(b"  \n\t "), "")
+        self.assertEqual(remote._body_hint(b"  error code: 1102\nnext  "), " error code: 1102 next")
+        self.assertEqual(remote._body_hint(b"a" * 150), " " + "a" * 120)
+        self.assertEqual(remote._body_hint(("错" * 130).encode("utf-8")), " " + "错" * 120)
+        self.assertEqual(remote._body_hint(b"ok\xff\xfe"), " ok\ufffd\ufffd")
+        self.assertEqual(remote._body_hint(b"abcdef", limit=3), " abc")
+
+    def test_5xx_hint_is_kept_across_attempts_even_if_later_body_is_empty(self):
+        first = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {},
+                                       io.BytesIO(b"error code: 1102\nretry later"))
+        second = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {}, io.BytesIO(b""))
+        third = urllib.error.HTTPError("https://sync.invalid", 503, "busy", {}, io.BytesIO(b""))
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=[first, second, third]) as call:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.stat("line")
+        self.assertEqual(call.call_count, 3)
+        self.assertEqual(str(caught.exception), "/sync/stat: HTTP 503 error code: 1102 retry later（已尝试 3 次）")
+
+    def test_quota_error_is_not_caught_as_generic_value_error(self):
+        # QuotaExceededError 沿 RemoteError 传播；_post 的通用 ValueError/网络分支不得把它吞成重试。
+        err = self._http_error(429, self.QUOTA_BODY["read"])
+        with mock.patch.object(remote.urllib.request, "urlopen", side_effect=err) as call:
+            with self.assertRaises(remote.QuotaExceededError) as caught:
+                remote.pull("line", None, "R1")
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(caught.exception.quota, "read")
+        self.assertEqual(str(caught.exception), "D1 每日免费配额已用尽（读取配额）")
 
 
 class ChunkEnvTests(unittest.TestCase):
@@ -1088,6 +1281,822 @@ class SyncCliModelSelectionTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 2)
         enabled.assert_not_called()
         open_memory.assert_not_called()
+
+
+class QuotaRuntimeTests(SyncLocalBase):
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeApi()
+        self.use_fake(self.fake)
+
+    def _quota(self, path="/sync/push", quota="write"):
+        return self.fake.QuotaExceededError(path, quota)
+
+    def test_startup_quota_in_stat_or_pull_stops_and_notifies_once(self):
+        for path, quota, label in (
+                ("/sync/stat", "read", "读取"),
+                ("/sync/stat", "write", "写入"),
+                ("/sync/pull", "read", "读取"),
+                ("/sync/pull", "write", "写入")):
+            with self.subTest(path=path, quota=quota):
+                self.fake.stats.clear()
+                self.fake.pulls.clear()
+                self.fake.pushes.clear()
+                self.mem.transport_ok = True
+                self.mem.quota_exceeded = False
+                self.mem.quota_notice_shown = False
+                error = self.fake.QuotaExceededError(path, quota)
+                if path == "/sync/stat":
+                    def stat_handler(_table, _model_id, _local, _error=error):
+                        raise _error
+                    self.fake.stat_handler = stat_handler
+                    self.fake.pull_handler = lambda *_a: {
+                        "rows": [], "cursor": None, "nextRev": None}
+                else:
+                    self.fake.stat_handler = lambda table, *_a: (
+                        "R1" if table == "model" else None)
+
+                    def pull_handler(_table, _model_id, _rev, _cursor=None, _error=error):
+                        raise _error
+                    self.fake.pull_handler = pull_handler
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    ok = sync_remote.startup(self.mem, ["m1"])
+                    again = sync_remote.push_trs(self.mem, "m1")
+                self.assertFalse(ok)
+                self.assertEqual(again, 0)
+                self.assertEqual(
+                    (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+                    (False, True, True))
+                self.assertTrue(self.mem.quota_notice_shown)
+                text = out.getvalue()
+                self.assertEqual(text.count(sync_remote.quota_notice()), 1)
+                self.assertIn(
+                    f"[同步] 启动同步：D1 每日免费配额已用尽（{label}配额）；本轮不再推送", text)
+                self.assertNotIn("None", text)
+                self.assertNotIn("本地翻译继续", text)
+                self.assertEqual(self.fake.pushes, [])
+                if path == "/sync/stat":
+                    self.assertEqual(self.fake.pulls, [])
+                    self.assertEqual(len(self.fake.stats), 1)
+                else:
+                    self.assertEqual(self.fake.pulls, [("model", None, "R1", None)])
+                    self.assertEqual(self.fake.stats, [("model", None, None)])
+
+    def test_push_lines_quota_stops_all_later_remote_work_even_across_midnight(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(
+            self._quota("/sync/push", "write"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.push_lines(self.mem), 0)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertIn("[同步] 推送 line：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
+                      out.getvalue())
+        self.assertEqual([row["id"] for row in self.mem.pending_lines()], ["a"])
+        self.assertEqual(len(self.fake.pushes), 1)
+        self.add_tr("a", model_id="m1")
+        self.mem.sync_conflicts = {"tr:m1": {"a": "S1"}}
+        self.mem.tr_written = True
+        before = (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes))
+        real_time = time.time()
+        with redirect_stdout(out), mock.patch.object(
+                sync_remote.time, "time", return_value=real_time + 3 * 86400):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+            self.assertEqual(sync_remote.push_trs(self.mem, "m2"), 0)
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+            self.assertEqual(sync_remote.finish(self.mem, real_time), 0)
+        self.assertEqual(
+            (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes)), before)
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertTrue(self.mem.quota_exceeded)
+        self.assertTrue(self.mem.quota_notice_shown)
+        self.assertEqual(len(self.mem.pending_trs("m1")), 1)
+
+    def test_push_trs_quota_keeps_pending_rows_and_uses_stage_label(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.add_tr("a", model_id="m1")
+        self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(
+            self._quota("/sync/push", "write"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertIn("[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
+                      out.getvalue())
+        self.assertNotIn("None", out.getvalue())
+        self.assertEqual(len(self.fake.pushes), 1)
+        self.assertEqual(self.fake.pushes[0][0], "tr")
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
+        self.assertEqual(tuple(self.tr_row("a")), ("本地译文", 90.0, None))
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m2"), 0)
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+            self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
+        self.assertEqual(len(self.fake.pushes), 1)
+        self.assertEqual(len(self.fake.pulls), 0)
+
+    def test_unknown_quota_type_uses_generic_message_without_none(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.add_tr("a", model_id="m1")
+        error = self.fake.QuotaExceededError("/sync/push", "other")
+        self.assertEqual(str(error), "D1 每日免费配额已用尽")
+        self.assertNotIn("None", str(error))
+        self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(error)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        text = out.getvalue()
+        self.assertIn("D1 每日免费配额已用尽；本轮不再推送", text)
+        self.assertNotIn("None", text)
+        self.assertEqual(text.count(sync_remote.quota_notice()), 1)
+        self.assertTrue(self.mem.push_failed)
+        self.assertTrue(self.mem.quota_exceeded)
+        self.assertEqual(len(self.mem.pending_trs("m1")), 1)
+
+    def test_repair_conflicts_quota_stops_finish_and_keeps_pending(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.mem.sync_conflicts = {"tr:m1": {"a": "S1"}}
+        self.fake.pull_handler = lambda *_a: (_ for _ in ()).throw(
+            self._quota("/sync/pull", "read"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertIn("[同步] 合并冲突：D1 每日免费配额已用尽（读取配额）；本轮不再推送",
+                      out.getvalue())
+        self.assertEqual(self.fake.pulls, [("tr", "m1", "S1", None)])
+        self.assertEqual(self.mem.sync_conflicts, {"tr:m1": {"a": "S1"}})
+        before = (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes))
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        self.assertEqual(
+            (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes)), before)
+
+    def test_finish_quota_in_best_stat_uses_stage_label(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.mem.tr_written = True
+        self.fake.stat_handler = lambda *_a: (_ for _ in ()).throw(
+            self._quota("/sync/stat", "read"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertIn("[同步] 收尾同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送",
+                      out.getvalue())
+        self.assertEqual(len(self.fake.stats), 5)
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(self.fake.pushes, [])
+
+    def test_quota_notice_content_and_once_reset(self):
+        notice = sync_remote.quota_notice()
+        for phrase in (
+                "D1 每日免费配额已用尽", "本轮同步已停止", "已有本地翻译不受影响",
+                "未同步的数据保留在本机", "已成功写回、且本轮未再被本地改动的行不重传",
+                "之后本地新版本会按既有规则再次同步", "UTC 00:00", "北京时间 08:00",
+                "运行 python cli/sync.py 续传", "默认同步本机已安装的翻译引擎",
+                "--fast", "--engines", "--model", "--all-models", "--db", "ZHSUB_HOME",
+                "若原次通过 --db 指定数据库", "在相同的 ZHSUB_HOME 下运行",
+                "仅重跑主程序在视频全部已完成或被跳过", "--skip-done",
+                "不会补推待推译文", "不会自动等待或重试"):
+            self.assertIn(phrase, notice)
+        for bad in ("主程序可重新运行", "所有已写回行永远不重传", "本地翻译继续", "None"):
+            self.assertNotIn(bad, notice)
+        self.mem.quota_exceeded = False
+        self.mem.quota_notice_shown = False
+        exc = self._quota("/sync/push", "write")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sync_remote._mark_stopped(self.mem, exc)
+        self.assertEqual(out.getvalue(), "")
+        with redirect_stdout(out):
+            sync_remote._log_stop(self.mem, "推送 tr:m1", exc)
+        text = out.getvalue()
+        self.assertEqual(text.count(notice), 1)
+        self.assertIn("[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送", text)
+        self.assertTrue(self.mem.quota_notice_shown)
+        with redirect_stdout(out):
+            sync_remote.quota_notice_once(self.mem)
+            sync_remote._log_stop(self.mem, "推送 tr:m1", exc)
+        self.assertEqual(out.getvalue().count(notice), 1)
+        sync_remote._reset(self.mem)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+        with redirect_stdout(out):
+            sync_remote.quota_notice_once(self.mem)
+        self.assertEqual(out.getvalue().count(notice), 1)
+        with redirect_stdout(out):
+            sync_remote._mark_stopped(self.mem, exc)
+            sync_remote.quota_notice_once(self.mem)
+            sync_remote.quota_notice_once(self.mem)
+        self.assertEqual(out.getvalue().count(notice), 2)
+        self.assertTrue(self.mem.quota_notice_shown)
+        sync_remote._reset(self.mem)
+        with redirect_stdout(out):
+            sync_remote._log_stop(self.mem, "推送 line", remote.RemoteError("boom"))
+        text = out.getvalue()
+        self.assertIn(
+            "[同步] 推送 line失败，本轮不再推送：RemoteError: boom", text)
+        self.assertEqual(text.count(notice), 2)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+
+    def test_quota_notice_once_is_thread_safe_with_barrier(self):
+        self.mem.quota_exceeded = True
+        self.mem.quota_notice_shown = False
+        barrier = threading.Barrier(8)
+        outputs: list[str] = []
+        outputs_guard = threading.Lock()
+        errors: list[BaseException] = []
+
+        def fake_log(msg=""):
+            with outputs_guard:
+                outputs.append(msg)
+
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                sync_remote.quota_notice_once(self.mem)
+            except BaseException as err:  # noqa: BLE001
+                errors.append(err)
+
+        threads = [threading.Thread(target=worker, name=f"notice-{i}") for i in range(8)]
+        with mock.patch.object(sync_remote, "log", side_effect=fake_log):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertEqual(outputs, [sync_remote.quota_notice()])
+        self.assertTrue(self.mem.quota_notice_shown)
+
+    def test_real_waiting_thread_observes_stop_inside_guard_before_lock_release(self):
+        # sqlite 连接默认只能建库线程使用；真实等待线程用例需要两个线程共用一个 Memory。
+        self.mem.close()
+        conn = sqlite3.connect(str(self.db_path), timeout=30, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.commit()
+        self.mem.conn = conn
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.add_tr("a", model_id="m1")
+        a_entered = threading.Event()
+        release_a = threading.Event()
+
+        def push_handler(_table, _model_id, _rows):
+            a_entered.set()
+            self.assertTrue(release_a.wait(timeout=5))
+            raise self._quota("/sync/push", "write")
+
+        self.fake.push_handler = push_handler
+        real_lock = sync_remote.sync_lock
+        events: list = []
+        state = {"b_thread": None}
+
+        @contextmanager
+        def wrapped_lock(mem):
+            inner = real_lock(mem)
+            is_b = threading.current_thread() is state["b_thread"]
+            if is_b:
+                events.append("b_attempt")
+            inner.__enter__()
+            if is_b:
+                events.append("b_locked")
+            try:
+                yield
+            except BaseException as exc:
+                events.append(("error_flags", mem.transport_ok, mem.push_failed,
+                               mem.quota_exceeded))
+                inner.__exit__(type(exc), exc, exc.__traceback__)
+                raise
+            else:
+                inner.__exit__(None, None, None)
+
+        results: dict[str, int] = {}
+        thread_a = threading.Thread(
+            target=lambda: results.__setitem__("a", sync_remote.push_trs(self.mem, "m1")),
+            name="quota-A")
+        thread_b = threading.Thread(
+            target=lambda: results.__setitem__("b", sync_remote.push_trs(self.mem, "m1")),
+            name="quota-B")
+        state["b_thread"] = thread_b
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "_mark_stopped",
+                               wraps=sync_remote._mark_stopped) as mark, \
+                mock.patch.object(sync_remote, "sync_lock", wrapped_lock), \
+                redirect_stdout(out):
+            thread_a.start()
+            self.assertTrue(a_entered.wait(timeout=5))
+            thread_b.start()
+            deadline = time.monotonic() + 5
+            while "b_attempt" not in events and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertIn("b_attempt", events)
+            self.assertNotIn("b_locked", events)
+            self.assertTrue(thread_b.is_alive())
+            release_a.set()
+            thread_a.join(timeout=5)
+            thread_b.join(timeout=5)
+        self.assertFalse(thread_a.is_alive())
+        self.assertFalse(thread_b.is_alive())
+        self.assertEqual(results, {"a": 0, "b": 0})
+        flag_index = next(i for i, item in enumerate(events) if isinstance(item, tuple))
+        self.assertEqual(events[flag_index], ("error_flags", False, True, True))
+        self.assertIn("b_locked", events[flag_index + 1:])
+        self.assertEqual(mark.call_count, 1)
+        self.assertEqual(len(self.fake.pushes), 1)
+        self.assertEqual(len(self.fake.pulls), 0)
+        self.assertEqual(len(self.fake.stats), 4)
+        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertIn(
+            "[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
+            out.getvalue())
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
+        self.assertTrue(self.mem.quota_exceeded)
+        self.assertTrue(self.mem.quota_notice_shown)
+        with redirect_stdout(out):
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+            self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(len(self.fake.pushes), 1)
+        self.assertEqual(len(self.fake.pulls), 0)
+        self.assertEqual(len(self.fake.stats), 4)
+
+    def test_repair_conflicts_waiting_thread_rechecks_stop_flags_after_lock(self):
+        conflicts = {"tr:m1": {"a": "S1"}}
+        self.mem.sync_conflicts = conflicts
+
+        # 同步调用在锁前预检就停手：不拿锁、不调 _repair、不碰远端，冲突原样保留。
+        self.mem.transport_ok = False
+        self.mem.push_failed = True
+        self.mem.quota_exceeded = True
+        with mock.patch.object(sync_remote, "_repair") as early_repair:
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        early_repair.assert_not_called()
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(self.fake.pushes, [])
+        self.assertEqual(self.mem.sync_conflicts, conflicts)
+
+        # 本轮正常开始；线程 A 持锁走配额失败临界段，线程 B 通过锁前预检后等锁。
+        self.mem.transport_ok = True
+        self.mem.push_failed = False
+        self.mem.quota_exceeded = False
+        self.mem.quota_notice_shown = False
+        a_entered = threading.Event()
+        release_a = threading.Event()
+        b_attempted = threading.Event()
+        errors: list[BaseException] = []
+        results: dict[str, int] = {}
+
+        def quota_critical_a():
+            try:
+                with sync_remote._sync_guard(self.mem):
+                    a_entered.set()
+                    if not release_a.wait(timeout=5):
+                        raise RuntimeError("等待测试释放超时")
+                    raise self.fake.QuotaExceededError("/sync/push", "write")
+            except self.fake.QuotaExceededError:
+                pass
+            except BaseException as exc:  # noqa: BLE001 - 交回主线程断言
+                errors.append(exc)
+
+        def repair_b():
+            try:
+                results["b"] = sync_remote.repair_conflicts(self.mem)
+            except BaseException as exc:  # noqa: BLE001 - 交回主线程断言
+                errors.append(exc)
+
+        real_lock = sync_remote.sync_lock
+        events: list = []
+        state = {"b_thread": None}
+
+        @contextmanager
+        def wrapped_lock(mem):
+            inner = real_lock(mem)
+            is_b = threading.current_thread() is state["b_thread"]
+            if is_b:
+                events.append("b_attempt")
+                b_attempted.set()
+            inner.__enter__()
+            events.append("b_locked" if is_b else "a_locked")
+            try:
+                yield
+            except BaseException as exc:
+                events.append(("flags", mem.transport_ok, mem.push_failed,
+                               mem.quota_exceeded))
+                inner.__exit__(type(exc), exc, exc.__traceback__)
+                raise
+            else:
+                inner.__exit__(None, None, None)
+
+        thread_a = threading.Thread(target=quota_critical_a, name="repair-quota-A")
+        thread_b = threading.Thread(target=repair_b, name="repair-waiter-B")
+        state["b_thread"] = thread_b
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "sync_lock", wrapped_lock), \
+                mock.patch.object(sync_remote, "_repair") as repair, \
+                redirect_stdout(out):
+            thread_a.start()
+            self.assertTrue(a_entered.wait(timeout=5))
+            thread_b.start()
+            self.assertTrue(b_attempted.wait(timeout=5))
+            # B 已通过 repair_conflicts 的锁前预检并在同一把锁上真实阻塞；
+            # 此时停手标志还没置位，A 仍持锁。
+            self.assertEqual(events[:2], ["a_locked", "b_attempt"])
+            self.assertTrue(thread_a.is_alive())
+            self.assertTrue(thread_b.is_alive())
+            self.assertTrue(self.mem.transport_ok)
+            self.assertFalse(self.mem.push_failed)
+            self.assertFalse(self.mem.quota_exceeded)
+            self.assertEqual(self.fake.stats, [])
+            self.assertEqual(self.fake.pulls, [])
+            self.assertEqual(self.fake.pushes, [])
+            # A 在锁内因配额失败置 transport_ok/push_failed/quota_exceeded 后释放锁。
+            release_a.set()
+            thread_a.join(timeout=5)
+            thread_b.join(timeout=5)
+        self.assertFalse(thread_a.is_alive())
+        self.assertFalse(thread_b.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(results, {"b": 0})
+        self.assertEqual(events[:2], ["a_locked", "b_attempt"])
+        flag_index = next(i for i, item in enumerate(events) if isinstance(item, tuple))
+        self.assertEqual(events[flag_index], ("flags", False, True, True))
+        self.assertEqual(events[flag_index + 1:], ["b_locked"])
+        self.assertEqual(repair.call_count, 0)
+        repair.assert_not_called()
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(self.fake.pushes, [])
+        self.assertEqual(self.mem.sync_conflicts, conflicts)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+
+    def test_outer_log_stop_does_not_overwrite_new_round_or_reprint_old_notice(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.add_tr("a", model_id="m1")
+        self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(
+            self._quota("/sync/push", "write"))
+        original_log_stop = sync_remote._log_stop
+        log_calls = []
+
+        def log_stop_after_new_round(mem, what, exc):
+            log_calls.append(what)
+            # guard 已退出锁；此时模拟另一线程的新一轮 startup/_reset 成功。
+            self.assertTrue(sync_remote.startup(mem, []))
+            return original_log_stop(mem, what, exc)
+
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "_mark_stopped",
+                               wraps=sync_remote._mark_stopped) as mark, \
+                mock.patch.object(sync_remote, "_log_stop",
+                                  side_effect=log_stop_after_new_round), \
+                redirect_stdout(out):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(log_calls, ["推送 tr:m1"])
+        self.assertEqual(mark.call_count, 1)
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
+        self.assertEqual(out.getvalue().count("[同步] 推送 tr:m1："), 1)
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
+
+    def test_lock_acquisition_failure_logs_only_and_does_not_set_stop_flags(self):
+        self.mem.transport_ok = True
+        self.mem.push_failed = False
+        self.mem.quota_exceeded = False
+        self.mem.quota_notice_shown = False
+        self.mem.sync_conflicts = {"tr:m1": {"a": "S1"}}
+
+        @contextmanager
+        def broken_lock(_mem):
+            raise RuntimeError("lock failed")
+            yield
+
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "sync_lock", broken_lock), \
+                mock.patch.object(sync_remote, "_mark_stopped",
+                                  wraps=sync_remote._mark_stopped) as mark, \
+                redirect_stdout(out):
+            self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        self.assertEqual(mark.call_count, 0)
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+        self.assertIn("[同步] 合并冲突未完成，同步锁不可用（RuntimeError: lock failed）；"
+                      "后续同步步骤仍会尝试", out.getvalue())
+        self.assertNotIn("本轮不再推送", out.getvalue())
+        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
+        self.assertEqual(self.fake.stats, [])
+        self.assertEqual(self.fake.pulls, [])
+        self.assertEqual(self.fake.pushes, [])
+
+
+    def test_startup_lock_failure_log_says_no_push_this_round(self):
+        @contextmanager
+        def broken_lock(_mem):
+            raise RuntimeError("lock failed")
+            yield
+
+        out = io.StringIO()
+        with mock.patch.object(sync_remote, "sync_lock", broken_lock), redirect_stdout(out):
+            self.assertFalse(sync_remote.startup(self.mem, ["m1"]))
+            self.assertEqual(sync_remote.push_lines(self.mem), 0)
+        self.assertIn("[同步] 启动同步未完成，同步锁不可用（RuntimeError: lock failed）；本轮不再推送",
+                      out.getvalue())
+        self.assertEqual(out.getvalue().count("[同步]"), 1)
+        self.assertEqual(self.fake.pushes, [])
+
+    def test_push_lines_lock_failure_keeps_line_pending_and_later_push_sends_it(self):
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.add_line("a")
+        self.fake.push_handler = lambda _table, _model_id, rows: {
+            "rev": "P1", "results": [
+                {"id": str(row["id"]), "status": "written", "rev": "P1"} for row in rows]}
+
+        @contextmanager
+        def broken_lock(_mem):
+            raise PermissionError("lock busy")
+            yield
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            with mock.patch.object(sync_remote, "sync_lock", broken_lock):
+                self.assertEqual(sync_remote.push_lines(self.mem), 0)
+            self.assertEqual(len(self.mem.pending_lines()), 1)
+            self.assertEqual(self.fake.pushes, [])
+            self.assertEqual(sync_remote.push_lines(self.mem), 1)
+        self.assertIn("后续同步步骤仍会尝试", out.getvalue())
+        self.assertNotIn("本轮不再推送", out.getvalue())
+        self.assertEqual(self.mem.pending_lines(), [])
+
+
+class QuotaRecoveryFlowTests(SyncLocalBase):
+    def _seed(self, count: int):
+        for i in range(count):
+            lid = f"line-{i:03d}"
+            self.mem.db.execute(
+                """INSERT INTO line(id, src_text, src_lang, tgt_lang, created_at, rev)
+                   VALUES (?,?,?,?,?,?)""",
+                (lid, f"原文{i}", "ja", "zh", 1.0, "L0"))
+            self.mem.db.execute(
+                """INSERT INTO tr(line_id, model_id, engine, text, score,
+                                   created_at, updated_at) VALUES (?,?,?,?,?,?,?)""",
+                (lid, "m1", "e", f"译文{i}", 90.0, 1.0, 100.0 + i))
+        self.mem.db.commit()
+
+    def _install_upsert_fake(self):
+        fake = FakeApi()
+        self.use_fake(fake)
+        state = {"rows": {}, "revs": {}, "next": 0}
+
+        def content(row):
+            return (row["engine"], row["text"], row["score"],
+                    row["created_at"], row["updated_at"])
+
+        def handler(_table, _model_id, rows):
+            candidate = f"R{state['next'] + 1}"
+            decisions = []
+            new_rows = {}
+            written_any = False
+            for row in rows:
+                lid = row["line_id"]
+                old = state["rows"].get(lid)
+                if old is None:
+                    decision = ("written", candidate)
+                    new_rows[lid] = dict(row)
+                    written_any = True
+                elif content(old) == content(row):
+                    decision = ("unchanged", state["revs"][lid])
+                elif (old["score"] is None or row["score"] > old["score"]
+                      or (row["score"] == old["score"]
+                          and row["updated_at"] > old["updated_at"])):
+                    decision = ("written", candidate)
+                    new_rows[lid] = dict(row)
+                    written_any = True
+                else:
+                    decision = ("conflict", state["revs"][lid])
+                decisions.append((lid, decision))
+            if written_any:
+                state["next"] += 1
+                for lid in new_rows:
+                    state["rows"][lid] = new_rows[lid]
+                    state["revs"][lid] = candidate
+            return {"rev": candidate if written_any else None, "results": [
+                {"id": lid, "status": status, "rev": rev}
+                for lid, (status, rev) in decisions]}
+
+        fake.push_handler = handler
+        return fake, state
+
+    def test_partial_success_quota_rerun_pulls_committed_batch_and_pushes_tail(self):
+        self._seed(300)
+        first_ids = [f"line-{i:03d}" for i in range(250)]
+        tail_ids = [f"line-{i:03d}" for i in range(250, 300)]
+        fake = FakeApi()
+        self.use_fake(fake)
+        fake.CHUNK = 1000  # 一次 HTTP 推送 300 行，由 Worker 拆成 250 + 50 批
+        server = {"tr": {}, "best": {}, "first_committed": False, "tail_done": False,
+                  "calls": []}
+
+        def push_handler(table, model_id, rows):
+            self.assertEqual((table, model_id), ("tr", "m1"))
+            server["calls"].append([row["line_id"] for row in rows])
+            if not server["first_committed"]:
+                self.assertEqual(len(rows), 300)
+                for row in rows[:250]:
+                    saved = dict(row)
+                    saved["model_id"] = "m1"
+                    server["tr"][row["line_id"]] = saved
+                    server["best"][row["line_id"]] = dict(saved)
+                server["first_committed"] = True
+                # 首批 250 已真实提交，同请求次批撞配额：返回 429，不带 results。
+                raise fake.QuotaExceededError("/sync/push", "write")
+            self.assertEqual([row["line_id"] for row in rows], tail_ids)
+            results = []
+            for row in rows:
+                saved = dict(row)
+                saved["model_id"] = "m1"
+                server["tr"][row["line_id"]] = saved
+                server["best"][row["line_id"]] = dict(saved)
+                results.append({"id": row["line_id"], "status": "written", "rev": "R2"})
+            server["tail_done"] = True
+            return {"rev": "R2", "results": results}
+
+        def stat_handler(table, model_id, local_rev):
+            if table in ("tr", "best") and (table != "tr" or model_id == "m1"):
+                if local_rev is None:
+                    return "R1" if server["first_committed"] else None
+                if table == "tr" and local_rev == "R1" and server["tail_done"]:
+                    return "R2"
+            return None
+
+        def pull_handler(table, model_id, rev, cursor):
+            if table == "best" and rev == "R1":
+                return {"rows": [dict(server["best"][lid]) for lid in first_ids],
+                        "cursor": None, "nextRev": None}
+            if table == "tr" and model_id == "m1" and rev == "R1":
+                return {"rows": [dict(server["tr"][lid]) for lid in first_ids],
+                        "cursor": None, "nextRev": None}
+            return {"rows": [], "cursor": None, "nextRev": None}
+
+        fake.push_handler = push_handler
+        fake.stat_handler = stat_handler
+        fake.pull_handler = pull_handler
+        self.assertEqual(len(self.mem.pending_trs("m1")), 300)
+        out1 = io.StringIO()
+        with redirect_stdout(out1):
+            self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(out1.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertEqual(
+            (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
+            (False, True, True))
+        self.assertEqual(len(fake.pushes), 1)
+        self.assertEqual(len(server["calls"][0]), 300)
+        self.assertEqual(len(self.mem.pending_trs("m1")), 300)
+        self.assertEqual(self.mem.db.execute(
+            "SELECT COUNT(*) FROM tr WHERE rev IS NULL").fetchone()[0], 300)
+        self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM tr").fetchone()[0], 300)
+        self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM best").fetchone()[0], 0)
+
+        out2 = io.StringIO()
+        with redirect_stdout(out2):
+            self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertNotIn(sync_remote.quota_notice(), out2.getvalue())
+        self.assertTrue(self.mem.transport_ok)
+        self.assertFalse(self.mem.push_failed)
+        self.assertFalse(self.mem.quota_exceeded)
+        self.assertFalse(self.mem.quota_notice_shown)
+        self.assertEqual(len(fake.pushes), 1)
+        pulled = [(table, model_id, rev) for table, model_id, rev, _c in fake.pulls]
+        self.assertIn(("best", None, "R1"), pulled)
+        self.assertIn(("tr", "m1", "R1"), pulled)
+        first_revs = [self.tr_row(lid)[2] for lid in first_ids]
+        tail_revs = [self.tr_row(lid)[2] for lid in tail_ids]
+        self.assertEqual(set(first_revs), {"R1"})
+        self.assertEqual(tail_revs, [None] * 50)
+        self.assertEqual(
+            [row["line_id"] for row in self.mem.pending_trs("m1")], tail_ids)
+        self.assertEqual(
+            self.mem.db.execute("SELECT COUNT(*) FROM best WHERE rev='R1'").fetchone()[0], 250)
+
+        out3 = io.StringIO()
+        with redirect_stdout(out3):
+            self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 50)
+        self.assertNotIn(sync_remote.quota_notice(), out3.getvalue())
+        self.assertEqual(len(fake.pushes), 2)
+        self.assertEqual([row["line_id"] for row in fake.pushes[1][2]], tail_ids)
+        self.assertEqual([server["calls"][1]], [tail_ids])
+        self.assertEqual(
+            [self.tr_row(lid)[2] for lid in first_ids], ["R1"] * 250)
+        self.assertEqual(
+            [self.tr_row(lid)[2] for lid in tail_ids], ["R2"] * 50)
+        self.assertEqual(self.mem.pending_trs("m1"), [])
+        self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM tr").fetchone()[0], 300)
+        self.assertEqual(tuple(self.tr_row("line-000")), ("译文0", 90.0, "R1"))
+        self.assertEqual(tuple(self.tr_row("line-299")), ("译文299", 90.0, "R2"))
+
+        # 成功续传后再次 startup：已写回的 R2 由账本确认，不重复拉取。
+        pulls_before = len(fake.pulls)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(len(fake.pulls), pulls_before + 0)
+        self.assertEqual(len(self.mem.pending_trs("m1")), 0)
+
+    def test_local_higher_score_after_writeback_is_protected_and_repushed(self):
+        fake, state = self._install_upsert_fake()
+        self.add_line("a", "原文a")
+        self.add_line("b", "原文b")
+        self.mem.db.execute("UPDATE line SET rev='L0'")
+        self.mem.db.commit()
+        self.add_tr("a", model_id="m1", text="旧译文a", score=90.0, updated=20.0)
+        self.add_tr("b", model_id="m1", text="旧译文b", score=90.0, updated=20.0)
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 2)
+        self.assertEqual(tuple(self.tr_row("a")), ("旧译文a", 90.0, "R1"))
+        self.assertEqual(tuple(self.tr_row("b")), ("旧译文b", 90.0, "R1"))
+        self.assertEqual(self.mem.pending_trs("m1"), [])
+        old_row_a = {"line_id": "a", "model_id": "m1", **state["rows"]["a"]}
+
+        self.assertEqual(self.mem.set_scores([("a", "m1", 95.0)]), 1)
+        self.assertEqual(tuple(self.tr_row("a")), ("旧译文a", 95.0, None))
+        self.assertEqual(tuple(self.tr_row("b")), ("旧译文b", 90.0, "R1"))
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
+        # 直接应用旧 R1 不会覆盖本地更优版本；该行仍是待推行。
+        self.mem.apply_pull("tr", "m1", "R1", [old_row_a], record=False)
+        self.assertEqual(tuple(self.tr_row("a")), ("旧译文a", 95.0, None))
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
+
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 1)
+        self.assertEqual(len(fake.pushes), 2)
+        self.assertEqual([row["line_id"] for row in fake.pushes[1][2]], ["a"])
+        self.assertEqual(tuple(self.tr_row("a")), ("旧译文a", 95.0, "R2"))
+        self.assertEqual(tuple(self.tr_row("b")), ("旧译文b", 90.0, "R1"))
+        self.assertEqual(self.mem.pending_trs("m1"), [])
+        self.assertEqual(state["revs"], {"a": "R2", "b": "R1"})
+
+    def test_local_newer_text_after_writeback_is_protected_and_repushed(self):
+        fake, state = self._install_upsert_fake()
+        self.mem.save(
+            "原文T", "ja", "zh",
+            {"e": {"text": "旧译文T", "score": 90.0, "model_id": "m1"}}, None)
+        lid = self.mem.db.execute(
+            "SELECT id FROM line WHERE src_text='原文T'").fetchone()[0]
+        self.mem.db.execute("UPDATE line SET rev='L0'")
+        self.mem.db.commit()
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 1)
+        self.assertEqual(tuple(self.tr_row(lid)), ("旧译文T", 90.0, "R1"))
+        old_row = {"line_id": lid, "model_id": "m1", **state["rows"][lid]}
+        old_updated = state["rows"][lid]["updated_at"]
+        with mock.patch.object(tmmem.time, "time", return_value=old_updated + 100.0):
+            self.mem.save(
+                "原文T", "ja", "zh",
+                {"e": {"text": "新译文T", "score": 90.0, "model_id": "m1"}}, None)
+        local_row = self.tr_row(lid)
+        self.assertEqual(local_row[0], "新译文T")
+        self.assertEqual(local_row[1], 90.0)
+        self.assertIsNone(local_row[2])
+        self.assertEqual(
+            self.mem.db.execute(
+                "SELECT updated_at FROM tr WHERE line_id=? AND model_id='m1'", (lid,)
+            ).fetchone()[0], old_updated + 100.0)
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], [lid])
+        self.mem.apply_pull("tr", "m1", "R1", [old_row], record=False)
+        self.assertEqual(tuple(self.tr_row(lid)), ("新译文T", 90.0, None))
+        self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], [lid])
+
+        self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
+        self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 1)
+        self.assertEqual(len(fake.pushes), 2)
+        self.assertEqual(tuple(self.tr_row(lid)), ("新译文T", 90.0, "R2"))
+        self.assertEqual(self.mem.pending_trs("m1"), [])
+        self.assertEqual(state["revs"], {lid: "R2"})
 
 
 if __name__ == "__main__":

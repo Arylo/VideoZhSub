@@ -391,6 +391,8 @@ def run(opts) -> int:
         if _mem is not None and not is_child:
             sync_remote.finish(_mem, sync_since, cfg, rejects=rejects)
         log(f"没有需要处理的视频（已跳过 {skipped} 个）。")
+        if _mem is not None:
+            sync_remote.quota_notice_once(_mem)
         return 0
 
     log(f"队列   : {len(targets)} 个视频待处理，已跳过 {skipped} 个")
@@ -439,4 +441,6 @@ def run(opts) -> int:
     hr(f"完成: 成功 {ok} 个 / 失败 {fail} 个, 总用时 {fmt_dur(time.time() - started)}")
     from videosub.services import llm as llm_local
     llm_local.release_llm()
+    if _mem is not None:
+        sync_remote.quota_notice_once(_mem)
     return 0 if fail == 0 else 2

@@ -5,6 +5,8 @@
 每个成功响应都是 ``{"status": 200, "message": "ok", "data": {...}}``。
 同一条 HTTP 调用最多尝试 3 次（首次 + 2 次重试），120 秒内没有任何响应才超时。
 4xx 是请求/鉴权问题，不盲目重试；5xx、超时、断网、响应体截断、坏 JSON 才重试。
+例外：HTTP 429 且信封 status=429、code=d1_daily_quota_exceeded 是 D1 每日配额终态，
+立即抛 ``QuotaExceededError``，只尝试 1 次、不等待、不重试。
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import http.client
 import json
 import math
 import numbers
+import re
 import socket
 import time
 import urllib.error
@@ -51,6 +54,30 @@ class RemoteError(RuntimeError):
     """一次同步请求在允许的尝试内没有得到可用响应。"""
 
 
+class QuotaExceededError(RemoteError):
+    """Worker 明确回报 D1 每日免费配额用尽（HTTP 429 + 机器可读 code）。"""
+
+    _TEXT = {
+        "write": "D1 每日免费配额已用尽（写入配额）",
+        "read": "D1 每日免费配额已用尽（读取配额）",
+    }
+
+    def __init__(self, path: str, quota: str | None = None) -> None:
+        self.path = path
+        self.quota = quota if quota in ("read", "write") else None
+        super().__init__(self._text())
+
+    def _text(self) -> str:
+        return self._TEXT.get(self.quota, "D1 每日免费配额已用尽")
+
+    def __str__(self) -> str:
+        return self._text()
+
+
+_QUOTA_CODE = "d1_daily_quota_exceeded"
+_QUOTA_TYPE = re.compile(r"daily row (read|write) limit", re.IGNORECASE)
+
+
 def enabled() -> bool:
     """两个变量都非空才启用；同步是可选行为。"""
     return bool(env.get("ZHSUB_SYNC_URL") and env.get("ZHSUB_SYNC_TOKEN"))
@@ -68,14 +95,36 @@ def _stream(table: str, model_id: str | None) -> dict:
     return {"table": table}
 
 
-def _body_hint(exc: urllib.error.HTTPError, limit: int = 120) -> str:
-    """5xx 的真实原因只在响应体里（如 Cloudflare 的 error code），截一段带进错误信息。"""
-    try:
-        raw = exc.read()
-    except Exception:  # noqa: BLE001 - 读不到响应体就只报状态码
-        return ""
+def _body_hint(raw: bytes, limit: int = 120) -> str:
+    """用已读的原始响应字节生成错误摘要；纯函数，不再触碰响应流。"""
     text = raw.decode("utf-8", "replace").strip().replace("\n", " ")
     return f" {text[:limit]}" if text else ""
+
+
+def _quota_from_body(raw: bytes) -> tuple[bool, str | None]:
+    """用已读的错误响应字节识别配额契约；message 只用来区分读/写配额。
+
+    只有合法 JSON 对象、数字 status=429、code 完全匹配才算配额；
+    坏 JSON、HTML、缺字段或 status 不是数字 429 都返回 (False, None)。
+    """
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False, None
+    if not isinstance(value, dict):
+        return False, None
+    status = value.get("status")
+    if isinstance(status, bool) or not isinstance(status, (int, float)) or status != 429:
+        return False, None
+    if value.get("code") != _QUOTA_CODE:
+        return False, None
+    message = value.get("message")
+    quota = None
+    if isinstance(message, str):
+        found = _QUOTA_TYPE.search(message)
+        if found:
+            quota = found.group(1).lower()
+    return True, quota
 
 
 def _post(path: str, payload: dict) -> dict:
@@ -103,8 +152,19 @@ def _post(path: str, payload: dict) -> dict:
                 raise ValueError("响应 data 不是 JSON 对象")
             return data
         except urllib.error.HTTPError as exc:
-            hint = _body_hint(exc) or hint
+            try:
+                raw = exc.read()
+            except Exception:  # noqa: BLE001 - 读不到响应体就只报状态码
+                raw = b""
+            if not isinstance(raw, (bytes, bytearray)):
+                raw = b""
+            raw = bytes(raw)
+            hint = _body_hint(raw) or hint
             last = f"HTTP {exc.code}{hint}"
+            if exc.code == 429:
+                is_quota, quota = _quota_from_body(raw)
+                if is_quota:
+                    raise QuotaExceededError(path, quota) from exc
             if 400 <= exc.code < 500:
                 raise RemoteError(f"{path}: {last}") from exc
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError,

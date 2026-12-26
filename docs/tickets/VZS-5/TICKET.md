@@ -1,8 +1,8 @@
 # VZS-5 D1 写入配额耗尽时的错误语义与客户端停手
 
-- 状态：ToDo
+- 状态：Ready to Dev
 - 目标版本：未排期
-- 当前计划：无
+- 当前计划：[PLAN-7](plan/PLAN-7.md)
 
 ## 背景
 
@@ -58,3 +58,53 @@ D1 免费版每日写入行数有上限（10 万行/天），配额打满后写�
 基于 develop@004899（tree 1b4de6）
 
 当前解决办法（应急）：先停同步，本地待推编号原样保留；等 D1 每日写入配额重置（UTC 零点，即北京时间 08:00）后重跑 `cli/sync.py` 继续推，之前已推成功的不用重推。后续按本单方向改成 Worker 返回明确配额错误、客户端识别后立刻停手不重试，并在 `sync.md` 写明配额与恢复时间。
+
+### deepseek-flash@DSH 2026-12-26T02:15:42+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-1](plan/PLAN-1.md)。
+
+### deepseek-flash@DSH 2026-12-26T02:27:36+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T02:41:56+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T02:54:11+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-4](plan/PLAN-4.md)，替代 [PLAN-3](plan/PLAN-3.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T03:04:19+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-5](plan/PLAN-5.md)，替代 [PLAN-4](plan/PLAN-4.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T03:14:08+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-6](plan/PLAN-6.md)，替代 [PLAN-5](plan/PLAN-5.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T03:26:56+08:00
+
+基于 intergration/v0.2.0@1de5a4（tree c2a3db）
+
+新增当前计划：[PLAN-7](plan/PLAN-7.md)，替代 [PLAN-6](plan/PLAN-6.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T03:31:51+08:00
+
+基于 feature/vzs-5-d1-daily-quota@1de5a4（tree c2a3db）
+
+状态流转：`ToDo` → `Ready to Dev`。
+
+PLAN-7 已经用户确认，方案完整自洽；已创建分支 feature/vzs-5-d1-daily-quota 与独立 worktree，准备开始开发。

@@ -1,9 +1,13 @@
 import { env, SELF } from "cloudflare:test";
 import { Hono } from "hono";
 import { contextStorage } from "hono/context-storage";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/index";
+import { jsonBody } from "../src/middlewares/json-body";
+import { auth } from "../src/middlewares/auth";
+import { pullController, pushController, statController } from "../src/controllers/sync";
 import { push, type PushResult } from "../src/services/push";
+import { handleError } from "../src/utils/error-handler";
 import { BadRequest } from "../src/utils/errors";
 
 const TOKEN = "test-token";
@@ -1336,5 +1340,187 @@ describe("原子性与最大批次", () => {
     );
     expect(await count("line")).toBe(0);
     expect(await count("rev", "source = ?", "line")).toBe(0);
+  }, 30_000);
+});
+
+const RAW_WRITE_FAILURE =
+  "Your account has exceeded D1's free tier daily row write limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. See https://developers.cloudflare.com/d1/platform/limits/ for more details.";
+const RAW_READ_FAILURE =
+  "Your account has exceeded D1's free tier daily row read limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. See https://developers.cloudflare.com/d1/platform/limits/ for more details.";
+const QUOTA_WRITE_BODY =
+  '{"status":429,"message":"D1 free tier daily row write limit reached; resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded","data":null}';
+const QUOTA_READ_BODY =
+  '{"status":429,"message":"D1 free tier daily row read limit reached; resets at 00:00 UTC (08:00 Beijing time)","code":"d1_daily_quota_exceeded","data":null}';
+
+/** D1 daily quota as workerd wraps it: top-level D1_ERROR message plus the raw cause. */
+function quotaError(kind: "read" | "write"): Error {
+  const raw = kind === "read" ? RAW_READ_FAILURE : RAW_WRITE_FAILURE;
+  return new Error(`D1_ERROR: ${raw}`, { cause: new Error(raw) });
+}
+
+/** Local Worker app with the real auth/body middleware, sync controllers and global error handler. */
+function localApp(db: D1Database) {
+  const app = new Hono<{ Bindings: Env }>();
+  app.use("*", contextStorage());
+  app.use("/sync/*", auth);
+  app.post("/sync/stat", jsonBody, statController);
+  app.post("/sync/pull", jsonBody, pullController);
+  app.post("/sync/push", jsonBody, pushController);
+  app.onError(handleError);
+  return {
+    fetch: (path: string, body: unknown) =>
+      app.request(path, { method: "POST", headers: AUTH, body: JSON.stringify(body) }, { DB: db, KV: env.KV }),
+  };
+}
+
+/** Proxy a D1 binding so the selected methods throw `error` instead of reaching D1. */
+function failingDb(failOn: "prepare" | "batch", error: Error): D1Database {
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      if (prop === failOn) {
+        return () => {
+          throw error;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+describe("D1 每日配额错误契约", () => {
+  it.each([
+    { kind: "write" as const, expectedBody: QUOTA_WRITE_BODY, expectedBytes: 156 },
+    { kind: "read" as const, expectedBody: QUOTA_READ_BODY, expectedBytes: 155 },
+  ])(
+    "/sync/push、/sync/stat、/sync/pull 遇到 $kind 配额均经 onError 返回精确 429 body",
+    async ({ kind, expectedBody, expectedBytes }) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const cases: { path: string; body: unknown; failOn: "prepare" | "batch" }[] = [
+          { path: "/sync/push", body: { table: "tr", modelId: "m1", rows: [trRow("Q1")] }, failOn: "batch" },
+          { path: "/sync/stat", body: { table: "line" }, failOn: "prepare" },
+          { path: "/sync/pull", body: { table: "line", rev: "missing-rev" }, failOn: "prepare" },
+        ];
+        for (const { path, body, failOn } of cases) {
+          warn.mockClear();
+          const response = await localApp(failingDb(failOn, quotaError(kind))).fetch(path, body);
+          const text = await response.text();
+          expect(response.status, path).toBe(429);
+          expect(text, path).toBe(expectedBody);
+          expect(new TextEncoder().encode(text).length, path).toBe(expectedBytes);
+          expect(text, path).not.toContain("Upgrade to a paid plan");
+          expect(text, path).not.toContain("results");
+          expect(Object.keys(JSON.parse(text) as Record<string, unknown>)).toEqual([
+            "status",
+            "message",
+            "code",
+            "data",
+          ]);
+          expect(JSON.parse(text)).toEqual({
+            status: 429,
+            message: `D1 free tier daily row ${kind} limit reached; resets at 00:00 UTC (08:00 Beijing time)`,
+            code: "d1_daily_quota_exceeded",
+            data: null,
+          });
+          expect(response.headers.get("retry-after")).toBeNull();
+          expect([...response.headers.keys()]).toEqual(["content-type"]);
+          // 日志只含 kind、method、path，不回显 D1 原文或请求参数。
+          expect(warn, path).toHaveBeenCalledTimes(1);
+          expect(warn, path).toHaveBeenCalledWith("d1 daily quota exceeded", kind, "POST", path);
+          expect(JSON.stringify(warn.mock.calls)).not.toContain("daily row write limit reached");
+          expect(errorSpy, path).not.toHaveBeenCalled();
+        }
+      } finally {
+        warn.mockRestore();
+        errorSpy.mockRestore();
+      }
+    },
+  );
+
+  it("非配额错误仍返回 500 internal_error，不套用配额信封", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const [index, message] of [
+        "D1_ERROR: D1 is overloaded.",
+        "D1_ERROR: SQLITE_BUSY: database is locked",
+        "D1_ERROR: 7500",
+        "D1_ERROR: Exceeded maximum DB size.",
+      ].entries()) {
+        const response = await localApp(failingDb(index % 2 === 0 ? "batch" : "prepare", new Error(message))).fetch(
+          "/sync/push",
+          { table: "tr", modelId: "m1", rows: [trRow("N1")] },
+        );
+        expect(response.status, message).toBe(500);
+        expect(await response.text(), message).toBe('{"status":500,"message":"internal_error","data":null}');
+      }
+      expect(warn).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("Worker 级多批部分成功：首批 250 条 tr/best/rev 已提交，尾批 50 条撞写配额返回 429 且无 results", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const originalBatch = env.DB.batch.bind(env.DB);
+    let batchCalls = 0;
+    const partial = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (statements: Parameters<D1Database["batch"]>[0]) => {
+            batchCalls += 1;
+            if (batchCalls === 2) throw quotaError("write");
+            return originalBatch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    try {
+      const modelId = "quota-partial-model";
+      const rows = Array.from({ length: 300 }, (_, i) =>
+        trRow(`QP-${String(i).padStart(4, "0")}`, { score: 0.5 + (i % 5) / 10, updated_at: 10 + i }),
+      );
+      const response = await localApp(partial).fetch("/sync/push", { table: "tr", modelId, rows });
+      const text = await response.text();
+      expect(batchCalls).toBe(2);
+      expect(response.status).toBe(429);
+      expect(text).toBe(QUOTA_WRITE_BODY);
+      expect(new TextEncoder().encode(text).length).toBe(156);
+      expect(text).not.toContain("results");
+      expect(text).not.toContain("Upgrade to a paid plan");
+      expect(response.headers.get("retry-after")).toBeNull();
+      expect(warn).toHaveBeenCalledWith("d1 daily quota exceeded", "write", "POST", "/sync/push");
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // 首批 250 条真实提交：tr、派生 best 与各自的 rev。
+      expect(await count("tr", "model_id = ?", modelId)).toBe(250);
+      expect(await count("best")).toBe(250);
+      expect(await count("rev", "source = ?", `tr:${modelId}`)).toBe(1);
+      expect(await count("rev", "source = ?", "best")).toBe(1);
+      expect(await count("rev")).toBe(2);
+      const firstBatchIds = rows.slice(0, 250).map((row) => row.line_id);
+      const tailIds = rows.slice(250).map((row) => row.line_id);
+      expect(
+        await all<{ line_id: string }>("SELECT line_id FROM tr WHERE model_id = ? ORDER BY line_id", modelId).then(
+          (found) => found.map((row) => row.line_id),
+        ),
+      ).toEqual([...firstBatchIds].sort());
+      const savedRev = await all<{ rev: string }>("SELECT DISTINCT rev FROM tr WHERE model_id = ?", modelId);
+      expect(savedRev).toHaveLength(1);
+      expect(savedRev[0]?.rev).toBeTruthy();
+      expect(await all("SELECT line_id FROM tr WHERE line_id IN (?, ?)", tailIds[0], tailIds[49])).toEqual([]);
+      expect(await all("SELECT line_id FROM best WHERE line_id IN (?, ?)", tailIds[0], tailIds[49])).toEqual([]);
+      expect(await count("best", "line_id IN (SELECT value FROM json_each(?))", JSON.stringify(tailIds))).toBe(0);
+    } finally {
+      warn.mockRestore();
+      errorSpy.mockRestore();
+    }
   }, 30_000);
 });
