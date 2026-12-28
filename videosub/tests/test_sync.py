@@ -6,6 +6,7 @@ import http.client
 import importlib
 import io
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -21,6 +22,20 @@ from videosub.pipelines import best, sync_remote
 from videosub.pipelines.push_remote_reject import RejectRun
 from videosub.services import memory as tmmem
 from videosub.services import remote
+from videosub.tests.log_capture import Streams, records
+
+
+def _assert_stderr_notice(testcase, stderr, count):
+    """配额完整提示的三行正文各自在 stderr 里恰好以 ``[警告]`` 行出现 count 次。"""
+    lines = sync_remote.quota_notice().splitlines()
+    testcase.assertEqual(len(lines), 3)
+    recs = records(stderr)
+    for line in lines:
+        matches = [(label, msg) for label, msg in recs if msg == line]
+        testcase.assertEqual(matches, [("警告", line)] * count, line)
+        stamped = re.findall(
+            r"(?m)^\d{2}:\d{2}:\d{2} \[警告\] " + re.escape(line) + r"$", stderr)
+        testcase.assertEqual(len(stamped), count, line)
 
 
 class FakeApi:
@@ -854,7 +869,13 @@ class SyncFlowTests(SyncLocalBase):
         self.fake.push_handler = push_handler
         with mock.patch.object(sync_remote, "log") as log:
             self.assertEqual(sync_remote.push_trs(self.mem, "m1", rejects), 2)
-        self.assertIn("invalid_score", str(log.call_args_list))
+        # 拒绝提示走模块级 Logger 的 info 级（不是 __call__ 旧回调）；逐字断言正文与只记一次。
+        self.assertIn("invalid_score", str(log.info.call_args_list))
+        self.assertEqual(log.info.call_count, 1)
+        self.assertEqual(log.info.call_args.args,
+                         ("tr:m1 行 a 被拒绝：invalid_score（拉 best 后补分，下轮再推）",))
+        log.warn.assert_not_called()
+        log.error.assert_not_called()
         self.assertEqual([len(rows) for _, _, rows in self.fake.pushes], [2, 1])
         self.assertEqual([r["line_id"] for r in self.mem.pending_trs("m1")], ["a"])
         self.assertEqual(tuple(self.tr_row("b")), ("本地译文", 0.0, "Pb"))
@@ -1117,24 +1138,32 @@ class NoMemoryMainTests(unittest.TestCase):
                 for note in ("测试停用原因", ""):
                     with self.subTest(option=option, spelling=spelling, note=note):
                         meta = {**main.catalog.meta(name), "status": "disabled", "note": note}
+                        label = main.engine_label(name)
                         opts = self._opts(**{option: spelling})
-                        out = io.StringIO()
-                        with (mock.patch.dict(main.catalog.MODELS, {name: meta}),
-                              mock.patch.object(main.db_file, "prepare"),
-                              mock.patch.object(main.modelhub, "require_roles"),
-                              mock.patch.object(models_db, "sync"),
-                              mock.patch.object(main.pipelines, "plan_for",
-                                                return_value=(None, ["translategemma"], None)),
-                              mock.patch.object(main.modelhub, "apply") as apply,
-                              mock.patch.object(main, "find_tool") as find_tool,
-                              mock.patch("sys.stdout", new=out)):
-                            self.assertEqual(main.run(opts), 1)
-                        text = out.getvalue()
-                        self.assertIn(f"--{option} 指定的模型已停用", text)
-                        self.assertIn(name, text)
-                        self.assertIn(note or "未提供停用原因", text)
-                        self.assertNotIn("文件不存在", text)
-                        self.assertNotIn("不认识的引擎", text)
+                        with Streams() as streams:
+                            with (mock.patch.dict(main.catalog.MODELS, {name: meta}),
+                                  mock.patch.object(main.db_file, "prepare"),
+                                  mock.patch.object(main.modelhub, "require_roles"),
+                                  mock.patch.object(models_db, "sync"),
+                                  mock.patch.object(main.pipelines, "plan_for",
+                                                    return_value=(None, ["translategemma"], None)),
+                                  mock.patch.object(main.modelhub, "apply") as apply,
+                                  mock.patch.object(main, "find_tool") as find_tool):
+                                self.assertEqual(main.run(opts), 1)
+                        out, err = streams.stdout, streams.stderr
+                        # 停用属于前置条件失败：错误行只在 stderr，stdout 不应有这段文字。
+                        self.assertEqual(streams.out, [])
+                        self.assertEqual(streams.err, [(
+                            "错误",
+                            f"--{option} 指定的模型已停用：{label}（{name}）；"
+                            f"原因：{note or '未提供停用原因'}")])
+                        self.assertIn(f"--{option} 指定的模型已停用", err)
+                        self.assertIn(label, err)
+                        self.assertIn(name, err)
+                        self.assertIn(note or "未提供停用原因", err)
+                        self.assertNotIn("指定的模型已停用", out)
+                        self.assertNotIn("文件不存在", out + err)
+                        self.assertNotIn("不认识的引擎", out + err)
                         apply.assert_not_called()
                         find_tool.assert_not_called()
 
@@ -1144,17 +1173,19 @@ class NoMemoryMainTests(unittest.TestCase):
 
         for option in ("engines", "polish"):
             with self.subTest(option=option):
-                out = io.StringIO()
-                with (mock.patch.object(main.db_file, "prepare"),
-                      mock.patch.object(main.modelhub, "require_roles"),
-                      mock.patch.object(models_db, "sync"),
-                      mock.patch.object(main.pipelines, "plan_for",
-                                        return_value=(None, ["hy_mt"], None)),
-                      mock.patch.object(main.modelhub, "apply") as apply,
-                      mock.patch("sys.stdout", new=out)):
-                    self.assertEqual(main.run(self._opts(**{option: "unknown-model"})), 1)
-                self.assertIn("不认识的引擎: unknown-model", out.getvalue())
-                self.assertNotIn("已停用", out.getvalue())
+                with Streams() as streams:
+                    with (mock.patch.object(main.db_file, "prepare"),
+                          mock.patch.object(main.modelhub, "require_roles"),
+                          mock.patch.object(models_db, "sync"),
+                          mock.patch.object(main.pipelines, "plan_for",
+                                            return_value=(None, ["hy_mt"], None)),
+                          mock.patch.object(main.modelhub, "apply") as apply):
+                        self.assertEqual(main.run(self._opts(**{option: "unknown-model"})), 1)
+                self.assertEqual(streams.out, [])
+                self.assertEqual(streams.err, [("错误", "不认识的引擎: unknown-model")])
+                self.assertIn("不认识的引擎: unknown-model", streams.stderr)
+                self.assertNotIn("不认识的引擎", streams.stdout)
+                self.assertNotIn("已停用", streams.stdout + streams.stderr)
                 apply.assert_not_called()
 
     def test_explicit_engine_without_file_fails_before_loading(self):
@@ -1162,20 +1193,26 @@ class NoMemoryMainTests(unittest.TestCase):
         from videosub.services import models_db
 
         opts = self._opts(engines="translategemma")
-        out = io.StringIO()
-        with mock.patch.object(main.db_file, "prepare"), \
-             mock.patch.object(main.modelhub, "require_roles"), \
-             mock.patch.object(main.pipelines, "plan_for",
-                               return_value=(None, ["translategemma"], None)), \
-             mock.patch.object(main.modelhub, "apply"), \
-             mock.patch.object(main, "translate_model", return_value=None), \
-             mock.patch.object(models_db, "sync"), \
-             mock.patch.object(main, "find_tool") as find_tool, \
-             mock.patch("sys.stdout", new=out):
-            rc = main.run(opts)
+        label = main.engine_label("translategemma")
+        with Streams() as streams:
+            with mock.patch.object(main.db_file, "prepare"), \
+                 mock.patch.object(main.modelhub, "require_roles"), \
+                 mock.patch.object(main.pipelines, "plan_for",
+                                   return_value=(None, ["translategemma"], None)), \
+                 mock.patch.object(main.modelhub, "apply"), \
+                 mock.patch.object(main, "translate_model", return_value=None), \
+                 mock.patch.object(models_db, "sync"), \
+                 mock.patch.object(main, "find_tool") as find_tool:
+                rc = main.run(opts)
         self.assertEqual(rc, 1)
-        self.assertIn("--engines", out.getvalue())
-        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", out.getvalue())
+        # 选引擎的 info 行仍进 stdout；缺文件是错误，进 stderr。
+        self.assertEqual(streams.out, [("启动", f"翻译引擎: {label}")])
+        self.assertEqual(streams.err, [(
+            "错误",
+            f"--engines 指定的模型文件不存在：{label}（translategemma-4b-it-Q4_K_M.gguf）")])
+        self.assertIn("--engines", streams.stderr)
+        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", streams.stderr)
+        self.assertNotIn("--engines", streams.stdout)
         find_tool.assert_not_called()
 
     def test_explicit_polish_without_file_fails_and_is_passed_to_apply(self):
@@ -1183,24 +1220,29 @@ class NoMemoryMainTests(unittest.TestCase):
         from videosub.services import models_db
 
         opts = self._opts(polish="translategemma")
-        out = io.StringIO()
+        label = main.engine_label("translategemma")
 
         def which_model(cfg, name):
             return "/models/hy_mt.gguf" if name == "hy_mt" else None
 
-        with mock.patch.object(main.db_file, "prepare"), \
-             mock.patch.object(main.modelhub, "require_roles"), \
-             mock.patch.object(main.pipelines, "plan_for",
-                               return_value=(None, ["hy_mt"], None)), \
-             mock.patch.object(main.modelhub, "apply") as apply, \
-             mock.patch.object(main, "translate_model", side_effect=which_model), \
-             mock.patch.object(models_db, "sync"), \
-             mock.patch.object(main, "find_tool") as find_tool, \
-             mock.patch("sys.stdout", new=out):
-            rc = main.run(opts)
+        with Streams() as streams:
+            with mock.patch.object(main.db_file, "prepare"), \
+                 mock.patch.object(main.modelhub, "require_roles"), \
+                 mock.patch.object(main.pipelines, "plan_for",
+                                   return_value=(None, ["hy_mt"], None)), \
+                 mock.patch.object(main.modelhub, "apply") as apply, \
+                 mock.patch.object(main, "translate_model", side_effect=which_model), \
+                 mock.patch.object(models_db, "sync"), \
+                 mock.patch.object(main, "find_tool") as find_tool:
+                rc = main.run(opts)
         self.assertEqual(rc, 1)
-        self.assertIn("--polish", out.getvalue())
-        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", out.getvalue())
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [(
+            "错误",
+            f"--polish 指定的模型文件不存在：{label}（translategemma-4b-it-Q4_K_M.gguf）")])
+        self.assertIn("--polish", streams.stderr)
+        self.assertIn("translategemma-4b-it-Q4_K_M.gguf", streams.stderr)
+        self.assertNotIn("--polish", streams.stdout)
         self.assertEqual(apply.call_args.kwargs.get("extra_engines"), ["translategemma"])
         find_tool.assert_not_called()
 
@@ -1212,29 +1254,34 @@ class NoMemoryMainTests(unittest.TestCase):
             pass
 
         opts = self._opts()
-        out = io.StringIO()
+        dropped_label = main.engine_label("translategemma")
 
         def which_model(cfg, name):
             return "/models/hy_mt.gguf" if name == "hy_mt" else None
 
-        with mock.patch.object(main.db_file, "prepare"), \
-             mock.patch.object(main.modelhub, "require_roles"), \
-             mock.patch.object(main.pipelines, "plan_for",
-                               return_value=(None, ["hy_mt", "translategemma"], None)), \
-             mock.patch.object(main.modelhub, "apply") as apply, \
-             mock.patch.object(main, "translate_model", side_effect=which_model), \
-             mock.patch.object(models_db, "sync") as sync, \
-             mock.patch.object(main, "find_tool", return_value="ffmpeg"), \
-             mock.patch.object(main, "find_ffprobe", return_value="ffprobe"), \
-             mock.patch.object(main, "_optional_model", return_value=None), \
-             mock.patch.object(main, "prepare_hf_env", side_effect=StopAtHf) as hf, \
-             mock.patch("sys.stdout", new=out):
-            with self.assertRaises(StopAtHf):
-                main.run(opts)
+        with Streams() as streams:
+            with mock.patch.object(main.db_file, "prepare"), \
+                 mock.patch.object(main.modelhub, "require_roles"), \
+                 mock.patch.object(main.pipelines, "plan_for",
+                                   return_value=(None, ["hy_mt", "translategemma"], None)), \
+                 mock.patch.object(main.modelhub, "apply") as apply, \
+                 mock.patch.object(main, "translate_model", side_effect=which_model), \
+                 mock.patch.object(models_db, "sync") as sync, \
+                 mock.patch.object(main, "find_tool", return_value="ffmpeg"), \
+                 mock.patch.object(main, "find_ffprobe", return_value="ffprobe"), \
+                 mock.patch.object(main, "_optional_model", return_value=None), \
+                 mock.patch.object(main, "prepare_hf_env", side_effect=StopAtHf) as hf:
+                with self.assertRaises(StopAtHf):
+                    main.run(opts)
         cfg = hf.call_args.args[0]
         self.assertEqual(cfg["translate"]["engines"], ["hy_mt"])
-        self.assertIn("文件不存在，跳过", out.getvalue())
-        self.assertNotIn("--engines", out.getvalue())
+        # 默认计划里缺文件的引擎只警告、不失败：警告进 stderr，stdout 无跳过/错误文案。
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [(
+            "警告", f"模型文件不存在，跳过：{dropped_label}")])
+        self.assertIn("文件不存在，跳过", streams.stderr)
+        self.assertNotIn("文件不存在，跳过", streams.stdout)
+        self.assertNotIn("--engines", streams.stdout + streams.stderr)
         apply.assert_called_once()
         sync.assert_called_once()
 
@@ -1319,8 +1366,7 @@ class QuotaRuntimeTests(SyncLocalBase):
                     def pull_handler(_table, _model_id, _rev, _cursor=None, _error=error):
                         raise _error
                     self.fake.pull_handler = pull_handler
-                out = io.StringIO()
-                with redirect_stdout(out):
+                with Streams() as streams:
                     ok = sync_remote.startup(self.mem, ["m1"])
                     again = sync_remote.push_trs(self.mem, "m1")
                 self.assertFalse(ok)
@@ -1329,12 +1375,15 @@ class QuotaRuntimeTests(SyncLocalBase):
                     (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
                     (False, True, True))
                 self.assertTrue(self.mem.quota_notice_shown)
-                text = out.getvalue()
-                self.assertEqual(text.count(sync_remote.quota_notice()), 1)
-                self.assertIn(
-                    f"[同步] 启动同步：D1 每日免费配额已用尽（{label}配额）；本轮不再推送", text)
-                self.assertNotIn("None", text)
-                self.assertNotIn("本地翻译继续", text)
+                # 配额整轮停手是警告：短提示一行 + 完整提示三行，全在 stderr，stdout 为空。
+                self.assertEqual(streams.stdout, "")
+                self.assertEqual(streams.err[0],
+                                 ("警告", f"启动同步：D1 每日免费配额已用尽（{label}配额）；本轮不再推送"))
+                self.assertEqual(len(streams.err), 4)
+                _assert_stderr_notice(self, streams.stderr, 1)
+                self.assertNotIn("[同步]", streams.stderr)
+                self.assertNotIn("None", streams.stderr)
+                self.assertNotIn("本地翻译继续", streams.stderr)
                 self.assertEqual(self.fake.pushes, [])
                 if path == "/sync/stat":
                     self.assertEqual(self.fake.pulls, [])
@@ -1348,15 +1397,20 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.add_line("a")
         self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(
             self._quota("/sync/push", "write"))
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             self.assertEqual(sync_remote.push_lines(self.mem), 0)
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
-        self.assertIn("[同步] 推送 line：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
-                      out.getvalue())
+        # 第一段：stdout 不再有旧 [同步] 行；警告短提示 + 完整三行各一次在 stderr。
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(streams.err, [
+            ("警告", "推送 line：D1 每日免费配额已用尽（写入配额）；本轮不再推送"),
+            *[("警告", line) for line in sync_remote.quota_notice().splitlines()],
+        ])
+        _assert_stderr_notice(self, streams.stderr, 1)
+        self.assertEqual(streams.stderr.count("[警告]"), 4)
+        self.assertEqual(streams.stderr.count("[同步]"), 0)
         self.assertEqual([row["id"] for row in self.mem.pending_lines()], ["a"])
         self.assertEqual(len(self.fake.pushes), 1)
         self.add_tr("a", model_id="m1")
@@ -1364,15 +1418,18 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.mem.tr_written = True
         before = (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes))
         real_time = time.time()
-        with redirect_stdout(out), mock.patch.object(
+        # 第二段（跨午夜）：双流独立捕获，整段不再新增任何配额提示/日志。
+        with Streams() as streams_later, mock.patch.object(
                 sync_remote.time, "time", return_value=real_time + 3 * 86400):
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
             self.assertEqual(sync_remote.push_trs(self.mem, "m2"), 0)
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
             self.assertEqual(sync_remote.finish(self.mem, real_time), 0)
+        self.assertEqual(streams_later.stdout, "")
+        self.assertEqual(streams_later.stderr, "")
+        _assert_stderr_notice(self, streams_later.stderr, 0)
         self.assertEqual(
             (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes)), before)
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
         self.assertTrue(self.mem.quota_exceeded)
         self.assertTrue(self.mem.quota_notice_shown)
         self.assertEqual(len(self.mem.pending_trs("m1")), 1)
@@ -1383,24 +1440,30 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.add_tr("a", model_id="m1")
         self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(
             self._quota("/sync/push", "write"))
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
-        self.assertIn("[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
-                      out.getvalue())
-        self.assertNotIn("None", out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(streams.err, [
+            ("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送"),
+            *[("警告", line) for line in sync_remote.quota_notice().splitlines()],
+        ])
+        _assert_stderr_notice(self, streams.stderr, 1)
+        self.assertEqual(streams.stderr.count("[警告]"), 4)
+        self.assertNotIn("[同步]", streams.stderr)
+        self.assertNotIn("None", streams.stderr)
         self.assertEqual(len(self.fake.pushes), 1)
         self.assertEqual(self.fake.pushes[0][0], "tr")
         self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
         self.assertEqual(tuple(self.tr_row("a")), ("本地译文", 90.0, None))
-        with redirect_stdout(out):
+        with Streams() as streams_later:
             self.assertEqual(sync_remote.push_trs(self.mem, "m2"), 0)
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
             self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
+        self.assertEqual((streams_later.stdout, streams_later.stderr), ("", ""))
+        _assert_stderr_notice(self, streams_later.stderr, 0)
         self.assertEqual(len(self.fake.pushes), 1)
         self.assertEqual(len(self.fake.pulls), 0)
 
@@ -1412,13 +1475,15 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.assertEqual(str(error), "D1 每日免费配额已用尽")
         self.assertNotIn("None", str(error))
         self.fake.push_handler = lambda *_a: (_ for _ in ()).throw(error)
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
-        text = out.getvalue()
-        self.assertIn("D1 每日免费配额已用尽；本轮不再推送", text)
+        text = streams.stderr
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(text.splitlines()[0].split(" [警告] ", 1)[1],
+                         "推送 tr:m1：D1 每日免费配额已用尽；本轮不再推送")
+        self.assertEqual(len(streams.err), 4)
+        _assert_stderr_notice(self, streams.stderr, 1)
         self.assertNotIn("None", text)
-        self.assertEqual(text.count(sync_remote.quota_notice()), 1)
         self.assertTrue(self.mem.push_failed)
         self.assertTrue(self.mem.quota_exceeded)
         self.assertEqual(len(self.mem.pending_trs("m1")), 1)
@@ -1428,21 +1493,25 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.mem.sync_conflicts = {"tr:m1": {"a": "S1"}}
         self.fake.pull_handler = lambda *_a: (_ for _ in ()).throw(
             self._quota("/sync/pull", "read"))
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
-        self.assertIn("[同步] 合并冲突：D1 每日免费配额已用尽（读取配额）；本轮不再推送",
-                      out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(streams.err, [
+            ("警告", "合并冲突：D1 每日免费配额已用尽（读取配额）；本轮不再推送"),
+            *[("警告", line) for line in sync_remote.quota_notice().splitlines()],
+        ])
+        _assert_stderr_notice(self, streams.stderr, 1)
+        self.assertNotIn("[同步]", streams.stderr)
         self.assertEqual(self.fake.pulls, [("tr", "m1", "S1", None)])
         self.assertEqual(self.mem.sync_conflicts, {"tr:m1": {"a": "S1"}})
         before = (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes))
-        with redirect_stdout(out):
+        with Streams() as streams_later:
             self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
+        self.assertEqual((streams_later.stdout, streams_later.stderr), ("", ""))
         self.assertEqual(
             (len(self.fake.stats), len(self.fake.pulls), len(self.fake.pushes)), before)
 
@@ -1451,15 +1520,18 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.mem.tr_written = True
         self.fake.stat_handler = lambda *_a: (_ for _ in ()).throw(
             self._quota("/sync/stat", "read"))
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
-        self.assertIn("[同步] 收尾同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送",
-                      out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(streams.err, [
+            ("警告", "收尾同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送"),
+            *[("警告", line) for line in sync_remote.quota_notice().splitlines()],
+        ])
+        _assert_stderr_notice(self, streams.stderr, 1)
+        self.assertNotIn("[同步]", streams.stderr)
         self.assertEqual(len(self.fake.stats), 5)
         self.assertEqual(self.fake.pulls, [])
         self.assertEqual(self.fake.pushes, [])
@@ -1481,39 +1553,50 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.mem.quota_exceeded = False
         self.mem.quota_notice_shown = False
         exc = self._quota("/sync/push", "write")
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             sync_remote._mark_stopped(self.mem, exc)
-        self.assertEqual(out.getvalue(), "")
-        with redirect_stdout(out):
+            self.assertEqual(streams.stdout, "")
+            self.assertEqual(streams.stderr, "")
             sync_remote._log_stop(self.mem, "推送 tr:m1", exc)
-        text = out.getvalue()
-        self.assertEqual(text.count(notice), 1)
-        self.assertIn("[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送", text)
-        self.assertTrue(self.mem.quota_notice_shown)
-        with redirect_stdout(out):
+            self.assertEqual(
+                records(streams.stderr),
+                [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+                + [("警告", line) for line in notice.splitlines()])
+            self.assertEqual(streams.stdout, "")
+            self.assertTrue(self.mem.quota_notice_shown)
+            _assert_stderr_notice(self, streams.stderr, 1)
             sync_remote.quota_notice_once(self.mem)
             sync_remote._log_stop(self.mem, "推送 tr:m1", exc)
-        self.assertEqual(out.getvalue().count(notice), 1)
-        sync_remote._reset(self.mem)
-        self.assertFalse(self.mem.quota_exceeded)
-        self.assertFalse(self.mem.quota_notice_shown)
-        with redirect_stdout(out):
+            self.assertEqual(
+                records(streams.stderr),
+                [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+                + [("警告", line) for line in notice.splitlines()]
+                + [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+                )
+            self.assertEqual(streams.stdout, "")
+            sync_remote._reset(self.mem)
+            self.assertFalse(self.mem.quota_exceeded)
+            self.assertFalse(self.mem.quota_notice_shown)
             sync_remote.quota_notice_once(self.mem)
-        self.assertEqual(out.getvalue().count(notice), 1)
-        with redirect_stdout(out):
+            self.assertEqual(len(records(streams.stderr)), 5)
             sync_remote._mark_stopped(self.mem, exc)
             sync_remote.quota_notice_once(self.mem)
             sync_remote.quota_notice_once(self.mem)
-        self.assertEqual(out.getvalue().count(notice), 2)
-        self.assertTrue(self.mem.quota_notice_shown)
-        sync_remote._reset(self.mem)
-        with redirect_stdout(out):
+            self.assertEqual(len(records(streams.stderr)), 8)
+            _assert_stderr_notice(self, streams.stderr, 2)
+            self.assertTrue(self.mem.quota_notice_shown)
+            sync_remote._reset(self.mem)
             sync_remote._log_stop(self.mem, "推送 line", remote.RemoteError("boom"))
-        text = out.getvalue()
-        self.assertIn(
-            "[同步] 推送 line失败，本轮不再推送：RemoteError: boom", text)
-        self.assertEqual(text.count(notice), 2)
+            self.assertEqual(
+                records(streams.stderr),
+                [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+                + [("警告", line) for line in notice.splitlines()]
+                + [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+                + [("警告", line) for line in notice.splitlines()]
+                + [("错误", "推送 line失败，本轮不再推送：RemoteError: boom")])
+            self.assertEqual(streams.stdout, "")
+            self.assertNotIn("[同步]", streams.stderr)
+            _assert_stderr_notice(self, streams.stderr, 2)
         self.assertFalse(self.mem.quota_exceeded)
         self.assertFalse(self.mem.quota_notice_shown)
 
@@ -1521,13 +1604,16 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.mem.quota_exceeded = True
         self.mem.quota_notice_shown = False
         barrier = threading.Barrier(8)
-        outputs: list[str] = []
-        outputs_guard = threading.Lock()
         errors: list[BaseException] = []
 
-        def fake_log(msg=""):
-            with outputs_guard:
-                outputs.append(msg)
+        class _LockedStringIO(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self._lock = threading.Lock()
+
+            def write(self, text):
+                with self._lock:
+                    return super().write(text)
 
         def worker():
             try:
@@ -1537,13 +1623,19 @@ class QuotaRuntimeTests(SyncLocalBase):
                 errors.append(err)
 
         threads = [threading.Thread(target=worker, name=f"notice-{i}") for i in range(8)]
-        with mock.patch.object(sync_remote, "log", side_effect=fake_log):
+        err = _LockedStringIO()
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(err):
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(timeout=5)
         self.assertEqual(errors, [])
-        self.assertEqual(outputs, [sync_remote.quota_notice()])
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(
+            records(err.getvalue()),
+            [("警告", line) for line in sync_remote.quota_notice().splitlines()])
+        for line in sync_remote.quota_notice().splitlines():
+            self.assertEqual(err.getvalue().count(line), 1)
         self.assertTrue(self.mem.quota_notice_shown)
 
     def test_real_waiting_thread_observes_stop_inside_guard_before_lock_release(self):
@@ -1598,11 +1690,9 @@ class QuotaRuntimeTests(SyncLocalBase):
             target=lambda: results.__setitem__("b", sync_remote.push_trs(self.mem, "m1")),
             name="quota-B")
         state["b_thread"] = thread_b
-        out = io.StringIO()
-        with mock.patch.object(sync_remote, "_mark_stopped",
+        with Streams() as streams, mock.patch.object(sync_remote, "_mark_stopped",
                                wraps=sync_remote._mark_stopped) as mark, \
-                mock.patch.object(sync_remote, "sync_lock", wrapped_lock), \
-                redirect_stdout(out):
+                mock.patch.object(sync_remote, "sync_lock", wrapped_lock):
             thread_a.start()
             self.assertTrue(a_entered.wait(timeout=5))
             thread_b.start()
@@ -1625,17 +1715,25 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.assertEqual(len(self.fake.pushes), 1)
         self.assertEqual(len(self.fake.pulls), 0)
         self.assertEqual(len(self.fake.stats), 4)
-        self.assertEqual(out.getvalue().count(sync_remote.quota_notice()), 1)
-        self.assertIn(
-            "[同步] 推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
-            out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(
+            records(streams.stderr),
+            [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+            + [("警告", line) for line in sync_remote.quota_notice().splitlines()])
+        _assert_stderr_notice(self, streams.stderr, 1)
+        for line in sync_remote.quota_notice().splitlines():
+            self.assertEqual(streams.stderr.count(line), 1)
+        self.assertNotIn("[同步]", streams.stderr)
         self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
         self.assertTrue(self.mem.quota_exceeded)
         self.assertTrue(self.mem.quota_notice_shown)
-        with redirect_stdout(out):
+        with Streams() as streams_later:
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
             self.assertEqual(sync_remote.finish(self.mem, time.time()), 0)
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
+        self.assertEqual(streams_later.stdout, "")
+        self.assertEqual(streams_later.stderr, "")
+        _assert_stderr_notice(self, streams_later.stderr, 0)
         self.assertEqual(len(self.fake.pushes), 1)
         self.assertEqual(len(self.fake.pulls), 0)
         self.assertEqual(len(self.fake.stats), 4)
@@ -1711,10 +1809,8 @@ class QuotaRuntimeTests(SyncLocalBase):
         thread_a = threading.Thread(target=quota_critical_a, name="repair-quota-A")
         thread_b = threading.Thread(target=repair_b, name="repair-waiter-B")
         state["b_thread"] = thread_b
-        out = io.StringIO()
-        with mock.patch.object(sync_remote, "sync_lock", wrapped_lock), \
-                mock.patch.object(sync_remote, "_repair") as repair, \
-                redirect_stdout(out):
+        with Streams() as streams, mock.patch.object(sync_remote, "sync_lock", wrapped_lock), \
+                mock.patch.object(sync_remote, "_repair") as repair:
             thread_a.start()
             self.assertTrue(a_entered.wait(timeout=5))
             thread_b.start()
@@ -1751,6 +1847,8 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(streams.stderr, "")
 
     def test_outer_log_stop_does_not_overwrite_new_round_or_reprint_old_notice(self):
         self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
@@ -1767,12 +1865,10 @@ class QuotaRuntimeTests(SyncLocalBase):
             self.assertTrue(sync_remote.startup(mem, []))
             return original_log_stop(mem, what, exc)
 
-        out = io.StringIO()
-        with mock.patch.object(sync_remote, "_mark_stopped",
+        with Streams() as streams, mock.patch.object(sync_remote, "_mark_stopped",
                                wraps=sync_remote._mark_stopped) as mark, \
                 mock.patch.object(sync_remote, "_log_stop",
-                                  side_effect=log_stop_after_new_round), \
-                redirect_stdout(out):
+                                  side_effect=log_stop_after_new_round):
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
         self.assertEqual(log_calls, ["推送 tr:m1"])
         self.assertEqual(mark.call_count, 1)
@@ -1780,8 +1876,15 @@ class QuotaRuntimeTests(SyncLocalBase):
         self.assertFalse(self.mem.push_failed)
         self.assertFalse(self.mem.quota_exceeded)
         self.assertFalse(self.mem.quota_notice_shown)
-        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
-        self.assertEqual(out.getvalue().count("[同步] 推送 tr:m1："), 1)
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(
+            records(streams.stderr),
+            [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")])
+        self.assertNotIn(sync_remote.quota_notice(), streams.stdout)
+        self.assertNotIn(sync_remote.quota_notice(), streams.stderr)
+        _assert_stderr_notice(self, streams.stderr, 0)
+        self.assertNotIn("[同步]", streams.stderr)
+        self.assertEqual(streams.stderr.count("推送 tr:m1："), 1)
         self.assertEqual([row["line_id"] for row in self.mem.pending_trs("m1")], ["a"])
 
     def test_lock_acquisition_failure_logs_only_and_does_not_set_stop_flags(self):
@@ -1796,21 +1899,25 @@ class QuotaRuntimeTests(SyncLocalBase):
             raise RuntimeError("lock failed")
             yield
 
-        out = io.StringIO()
-        with mock.patch.object(sync_remote, "sync_lock", broken_lock), \
+        with Streams() as streams, mock.patch.object(sync_remote, "sync_lock", broken_lock), \
                 mock.patch.object(sync_remote, "_mark_stopped",
-                                  wraps=sync_remote._mark_stopped) as mark, \
-                redirect_stdout(out):
+                                  wraps=sync_remote._mark_stopped) as mark:
             self.assertEqual(sync_remote.repair_conflicts(self.mem), 0)
         self.assertEqual(mark.call_count, 0)
         self.assertTrue(self.mem.transport_ok)
         self.assertFalse(self.mem.push_failed)
         self.assertFalse(self.mem.quota_exceeded)
         self.assertFalse(self.mem.quota_notice_shown)
-        self.assertIn("[同步] 合并冲突未完成，同步锁不可用（RuntimeError: lock failed）；"
-                      "后续同步步骤仍会尝试", out.getvalue())
-        self.assertNotIn("本轮不再推送", out.getvalue())
-        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(
+            records(streams.stderr),
+            [("警告", "合并冲突未完成，同步锁不可用（RuntimeError: lock failed）；"
+                     "后续同步步骤仍会尝试")])
+        self.assertNotIn("本轮不再推送", streams.stdout)
+        self.assertNotIn("本轮不再推送", streams.stderr)
+        self.assertNotIn(sync_remote.quota_notice(), streams.stdout)
+        self.assertNotIn(sync_remote.quota_notice(), streams.stderr)
+        _assert_stderr_notice(self, streams.stderr, 0)
         self.assertEqual(self.fake.stats, [])
         self.assertEqual(self.fake.pulls, [])
         self.assertEqual(self.fake.pushes, [])
@@ -1822,13 +1929,15 @@ class QuotaRuntimeTests(SyncLocalBase):
             raise RuntimeError("lock failed")
             yield
 
-        out = io.StringIO()
-        with mock.patch.object(sync_remote, "sync_lock", broken_lock), redirect_stdout(out):
+        with Streams() as streams, mock.patch.object(sync_remote, "sync_lock", broken_lock):
             self.assertFalse(sync_remote.startup(self.mem, ["m1"]))
             self.assertEqual(sync_remote.push_lines(self.mem), 0)
-        self.assertIn("[同步] 启动同步未完成，同步锁不可用（RuntimeError: lock failed）；本轮不再推送",
-                      out.getvalue())
-        self.assertEqual(out.getvalue().count("[同步]"), 1)
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(
+            records(streams.stderr),
+            [("警告", "启动同步未完成，同步锁不可用（RuntimeError: lock failed）；本轮不再推送")])
+        self.assertEqual(streams.stderr.count("[警告]"), 1)
+        self.assertNotIn("[同步]", streams.stderr)
         self.assertEqual(self.fake.pushes, [])
 
     def test_push_lines_lock_failure_keeps_line_pending_and_later_push_sends_it(self):
@@ -1843,15 +1952,20 @@ class QuotaRuntimeTests(SyncLocalBase):
             raise PermissionError("lock busy")
             yield
 
-        out = io.StringIO()
-        with redirect_stdout(out):
+        with Streams() as streams:
             with mock.patch.object(sync_remote, "sync_lock", broken_lock):
                 self.assertEqual(sync_remote.push_lines(self.mem), 0)
             self.assertEqual(len(self.mem.pending_lines()), 1)
             self.assertEqual(self.fake.pushes, [])
             self.assertEqual(sync_remote.push_lines(self.mem), 1)
-        self.assertIn("后续同步步骤仍会尝试", out.getvalue())
-        self.assertNotIn("本轮不再推送", out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(
+            records(streams.stderr),
+            [("警告", "推送 line未完成，同步锁不可用（PermissionError: lock busy）；"
+                     "后续同步步骤仍会尝试")])
+        self.assertIn("后续同步步骤仍会尝试", streams.stderr)
+        self.assertNotIn("本轮不再推送", streams.stdout)
+        self.assertNotIn("本轮不再推送", streams.stderr)
         self.assertEqual(self.mem.pending_lines(), [])
 
 
@@ -1968,11 +2082,19 @@ class QuotaRecoveryFlowTests(SyncLocalBase):
         fake.stat_handler = stat_handler
         fake.pull_handler = pull_handler
         self.assertEqual(len(self.mem.pending_trs("m1")), 300)
-        out1 = io.StringIO()
-        with redirect_stdout(out1):
+        with Streams() as s1:
             self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 0)
-        self.assertEqual(out1.getvalue().count(sync_remote.quota_notice()), 1)
+        self.assertEqual(s1.stdout, "")
+        self.assertEqual(
+            records(s1.stderr),
+            [("警告", "推送 tr:m1：D1 每日免费配额已用尽（写入配额）；本轮不再推送")]
+            + [("警告", line) for line in sync_remote.quota_notice().splitlines()])
+        _assert_stderr_notice(self, s1.stderr, 1)
+        for line in sync_remote.quota_notice().splitlines():
+            self.assertEqual(s1.stderr.count(line), 1)
+        self.assertNotIn(sync_remote.quota_notice(), s1.stdout)
+        self.assertNotIn("[同步]", s1.stderr)
         self.assertEqual(
             (self.mem.transport_ok, self.mem.push_failed, self.mem.quota_exceeded),
             (False, True, True))
@@ -1984,10 +2106,13 @@ class QuotaRecoveryFlowTests(SyncLocalBase):
         self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM tr").fetchone()[0], 300)
         self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM best").fetchone()[0], 0)
 
-        out2 = io.StringIO()
-        with redirect_stdout(out2):
+        with Streams() as s2:
             self.assertTrue(sync_remote.startup(self.mem, ["m1"]))
-        self.assertNotIn(sync_remote.quota_notice(), out2.getvalue())
+        self.assertEqual(s2.stdout, "")
+        self.assertEqual(s2.stderr, "")
+        self.assertNotIn(sync_remote.quota_notice(), s2.stdout)
+        self.assertNotIn(sync_remote.quota_notice(), s2.stderr)
+        _assert_stderr_notice(self, s2.stderr, 0)
         self.assertTrue(self.mem.transport_ok)
         self.assertFalse(self.mem.push_failed)
         self.assertFalse(self.mem.quota_exceeded)
@@ -2005,10 +2130,13 @@ class QuotaRecoveryFlowTests(SyncLocalBase):
         self.assertEqual(
             self.mem.db.execute("SELECT COUNT(*) FROM best WHERE rev='R1'").fetchone()[0], 250)
 
-        out3 = io.StringIO()
-        with redirect_stdout(out3):
+        with Streams() as s3:
             self.assertEqual(sync_remote.push_trs(self.mem, "m1"), 50)
-        self.assertNotIn(sync_remote.quota_notice(), out3.getvalue())
+        self.assertEqual(s3.stdout, "")
+        self.assertEqual(s3.stderr, "")
+        self.assertNotIn(sync_remote.quota_notice(), s3.stdout)
+        self.assertNotIn(sync_remote.quota_notice(), s3.stderr)
+        _assert_stderr_notice(self, s3.stderr, 0)
         self.assertEqual(len(fake.pushes), 2)
         self.assertEqual([row["line_id"] for row in fake.pushes[1][2]], tail_ids)
         self.assertEqual([server["calls"][1]], [tail_ids])

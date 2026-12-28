@@ -5,6 +5,7 @@ Run: python -m unittest discover -s tests -v
 
 import contextlib
 import importlib
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,17 @@ from videosub.services import asr, llm, media, subtitles
 from videosub.utils import env, util
 
 FFMPEG = shutil.which("ffmpeg") or ""
+
+
+# Python 3.10 没有 contextlib.chdir（3.11 才有），本机单测用最小等价上下文。
+@contextlib.contextmanager
+def _chdir(path):
+    prev = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(prev)
 
 
 class PlatformDefaults(unittest.TestCase):
@@ -146,14 +158,14 @@ class EnvExpansion(unittest.TestCase):
 class PathAnchoring(unittest.TestCase):
     def test_collect_targets_resolves_relative_input(self):
         from videosub.pipelines import main
-        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+        with tempfile.TemporaryDirectory() as tmp, _chdir(tmp):
             (Path(tmp) / "a.mp4").write_bytes(b"")
             queue, skipped = main.collect_targets(["a.mp4"])
             self.assertEqual(queue, [Path(tmp).resolve() / "a.mp4"])
             self.assertEqual(skipped, 0)
 
     def test_burn_uses_absolute_paths_with_ass_workdir(self):
-        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+        with tempfile.TemporaryDirectory() as tmp, _chdir(tmp):
             root = Path(tmp).resolve()
             (root / "work").mkdir()
             calls: list[tuple[list[str], str]] = []

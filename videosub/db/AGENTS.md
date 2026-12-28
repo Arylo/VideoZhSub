@@ -33,7 +33,7 @@
 
 - 禁 `PRAGMA user_version`：判断老库只看表结构（列在不在）
 - 禁在 `db/` 里 import `services/`、`modelhub/`：这一层只认 sqlite3 和标准库
-- 禁 `print`：用 `utils/util.log`
+- 禁 `print`：db 层用调用方注入的 Logger（`None` 时不输出）；需要自带输出时用 `utils/log.py` 的 `get_logger("数据库"/"迁移")`
 - 禁把 DDL 写进 Python 字符串（DDL 只写在 `*.sql` 里）
 
 ## 必须

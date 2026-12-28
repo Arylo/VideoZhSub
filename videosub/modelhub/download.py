@@ -16,6 +16,7 @@ import sys
 from pathlib import Path, PurePath
 
 from ..utils import env
+from ..utils.log import get_logger
 from . import resolve
 
 GGUF_MIN_SIZE = 100_000_000
@@ -81,24 +82,26 @@ def target(meta: dict) -> Path:
     return resolve.models_dir() / meta["files"][0]
 
 
-def hf_file(meta: dict, log=print, force: bool = False) -> bool:
+def hf_file(meta: dict, log=None, force: bool = False) -> bool:
     """下一个文件（仓库里叫 remote，落地叫 files[0]）。
 
     先下载到 ``models_dir/.download``，再移动为 ``files[0]``，避免模型目录残留重复候选文件。
     """
+    if log is None:
+        log = get_logger("下载")
     hf_hub_download = _hub().hf_hub_download
 
     dest = target(meta)
     remote = meta.get("remote") or meta["files"][0]
     staging = resolve.models_dir() / ".download"
-    log(f"[get ] {meta['repo']}/{remote}")
+    log.info(f"下载 {meta['repo']}/{remote}")
     try:
         got = Path(hf_hub_download(repo_id=meta["repo"], filename=remote,
                                    local_dir=str(staging), force_download=force))
     except Exception:                      # 镜像拿不到大文件是常态，换官方源
         if not _is_mirror():
             raise
-        log("[warn] 镜像没下来，改从 huggingface.co 重试")
+        log.warn("镜像没下来，改从 huggingface.co 重试")
         got = _fallback("file", meta["repo"], remote, str(staging), force=force)
     if got.resolve() != dest.resolve():
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -110,32 +113,40 @@ def hf_file(meta: dict, log=print, force: bool = False) -> bool:
     shutil.rmtree(staging, ignore_errors=True)  # pi-lens-ignore: unchecked-throwing-call-python
     ok = looks_ok(dest)
     if not ok and dest.exists():
-        log(f"[warn] {dest.name} 头部不像 GGUF，删掉重来")
+        log.warn(f"{dest.name} 头部不像 GGUF，删掉重来")
         try:
             dest.unlink(missing_ok=True)
         except OSError:
-            log(f"[warn] 删不掉 {dest.name}，下次自己覆盖")
+            log.warn(f"删不掉 {dest.name}，下次自己覆盖")
     try:
         size = dest.stat().st_size / 1e9
     except OSError:
         size = 0
-    log(f"[{'ok  ' if ok else 'fail'}] {dest.name} {size:.2f} GB")
+    if ok:
+        log.info(f"下载完成：{dest.name} {size:.2f} GB")
+    else:
+        log.error(f"下载失败：{dest.name} {size:.2f} GB")
     return ok
 
 
-def hf_snapshot(meta: dict, log=print, force: bool = False) -> bool:
+def hf_snapshot(meta: dict, log=None, force: bool = False) -> bool:
     """下一整个目录（HF 快照）。"""
+    if log is None:
+        log = get_logger("下载")
     snapshot_download = _hub().snapshot_download
 
     dest = target(meta)
-    log(f"[get ] {meta['repo']} -> {dest}")
+    log.info(f"下载 {meta['repo']} -> {dest}")
     try:
         snapshot_download(repo_id=meta["repo"], local_dir=str(dest), force_download=force)
     except Exception:
         if not _is_mirror():
             raise
-        log("[warn] 镜像没下来，改从 huggingface.co 重试")
+        log.warn("镜像没下来，改从 huggingface.co 重试")
         _fallback("dir", meta["repo"], "", str(dest), force=force)
     ok = resolve.check_dir(dest, tuple(meta.get("markers", ())))
-    log(f"[{'ok  ' if ok else 'fail'}] {PurePath(dest).name}")
+    if ok:
+        log.info(f"下载完成：{PurePath(dest).name}")
+    else:
+        log.error(f"下载失败：{PurePath(dest).name}")
     return ok

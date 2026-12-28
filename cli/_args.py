@@ -16,11 +16,11 @@ def parser_for(script: str):
     path = Path(script).resolve()
     args_path = path.with_suffix(".args.py")          # cli/x.py -> cli/x.args.py
     if not args_path.is_file():
-        raise SystemExit(f"[错误] 缺少命令行参数文件: {args_path}")
+        raise SystemExit(f"缺少命令行参数文件: {args_path}")
     name = f"_{path.stem}_args"
     spec = importlib.util.spec_from_file_location(name, args_path)
     if spec is None or spec.loader is None:           # 理论上不会，但别让调用方拿到 None
-        raise SystemExit(f"[错误] 加载不到 {args_path}")
+        raise SystemExit(f"加载不到 {args_path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module                        # 按惯例先注册再执行
     spec.loader.exec_module(module)

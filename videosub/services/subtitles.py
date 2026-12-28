@@ -9,9 +9,11 @@ from pathlib import Path
 
 from ..modelhub.params import engine_label, engine_model
 from ..utils import env
+from ..utils.log import get_logger
 from ..utils.text import _clean_sub_text, _normalize_tag, split_segment
-from ..utils.util import log
 from . import files
+
+log = get_logger("字幕")
 
 def geometry(cfg: dict, width: int, height: int) -> dict:
     """根据画面尺寸算字号/边距/一条字幕能放多少字。
@@ -180,8 +182,8 @@ def write_ass(cues: list[dict], path: Path, cfg: dict, geo: dict,
     # 显式给了字体目录、却没给族名：ASS 里的 Fontname 仍是 env.font_family() 的值，
     # 目录里没有这个族名时 libass 不报错，只会渲成方框——事先提醒一句。
     if (cfg.get("video") or {}).get("fonts_dir") and not scfg.get("font"):
-        log(f"  [提示] 指定了 fonts_dir 但没设 subtitle.font，ASS 仍写 {font}；"
-            f"该字体目录里不含这个族名就会渲成方框")
+        log.warn(f"指定了 fonts_dir 但没设 subtitle.font，ASS 仍写 {font}；"
+                 f"该字体目录里不含这个族名就会渲成方框")
 
     head = f"""[Script Info]
 ; 由 video-zh-sub 生成
@@ -299,14 +301,13 @@ def find_clean_marked_srt(src: Path) -> tuple[Path, str] | None:
 
 
 def write_source_srt(src: Path, segments: list[dict], cfg: dict, info: dict,
-                     language: str, log_prefix: str = "  ",
-                     marker: str | None = None) -> Path | None:
+                     language: str, marker: str | None = None) -> Path | None:
     """在翻译前把原文（日文/英文…）字幕落盘。源语言就是中文时不需要。"""
     scfg = cfg.get("subtitle", {}) or {}
     if not scfg.get("keep_source_srt", True):
         return None
     if (language or "").startswith(("zh", "yue")):
-        log(log_prefix + "[原文] 源语言已是中文，不另存原文 srt")
+        log.info("源语言已是中文，不另存原文 srt")
         return None
     if not segments:
         return None
@@ -324,8 +325,8 @@ def write_source_srt(src: Path, segments: list[dict], cfg: dict, info: dict,
     path = source_srt_path(src, language)
     state = write_srt(cues, path, geo, is_cjk, only_if_changed=True)
     tail = {"same": "，没变", "updated": "，已用新结果覆盖"}.get(state, "")
-    log(f"{log_prefix}[原文] {_lang_label(language)} 字幕: {path.name}  "
-        f"({len(cues)} 条，含清洗标记{tail})")
+    log.info(f"{_lang_label(language)} 字幕: {path.name}  "
+             f"({len(cues)} 条，含清洗标记{tail})")
     return path
 
 

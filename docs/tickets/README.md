@@ -10,6 +10,7 @@
 | [VZS-2](VZS-2/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-2/plan/PLAN-1.md) | 远端同步请求被 Cloudflare 按客户端签名拦成 403 |
 | [VZS-3](VZS-3/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-3/plan/PLAN-1.md) | 远端同步 5xx 缺少响应体摘要与重试退避 |
 | [VZS-4](VZS-4/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-4/plan/PLAN-3.md) | 推送分页过大触发 D1 单次调用语句上限 |
+| [VZS-14](VZS-14/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-5](VZS-14/plan/PLAN-5.md) | 统一命令行日志格式 |
 | [VZS-23](VZS-23/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-23/plan/PLAN-3.md) | 工单评论同时记录 Agent 名与模型名 |
 
 ## 未分类
@@ -25,7 +26,6 @@
 | [VZS-11](VZS-11/TICKET.md) | ToDo | 未排期 | 无 | 翻译支持线上 LLM |
 | [VZS-12](VZS-12/TICKET.md) | ToDo | 未排期 | 无 | 区分通用翻译模型与语言专长翻译模型 |
 | [VZS-13](VZS-13/TICKET.md) | ToDo | 未排期 | 无 | line 标识改为原文 md5 并将目标语言移入 tr 表 |
-| [VZS-14](VZS-14/TICKET.md) | ToDo | 未排期 | 无 | 统一命令行日志格式 |
 | [VZS-15](VZS-15/TICKET.md) | ToDo | 未排期 | 无 | 为同步流程补充日志 |
 | [VZS-16](VZS-16/TICKET.md) | ToDo | 未排期 | 无 | 客户端数据库访问使用 ORM |
 | [VZS-17](VZS-17/TICKET.md) | ToDo | 未排期 | 无 | 云端增加翻译数据查看页面与模型跳转 |

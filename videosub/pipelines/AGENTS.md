@@ -22,7 +22,7 @@
 
 - 禁在本层写 prompt、加载模型、量化、解析回复（那是适配器的事）
 - 禁新增 `config/*.json` 之类的配置层，或把引擎/池子/权重写回文件
-- 禁 `print`（用 `utils.util.log`）、禁跳过阶段直接产文件（写字幕只在 `write_outputs`）
+- 禁 `print`（用 `utils/log.py` 的 `get_logger(<阶段>)`）、禁跳过阶段直接产文件（写字幕只在 `write_outputs`）
 - 禁吞异常：捕获后至少 `log` 一行说明降级成了什么
 - 禁在 `plan()` 里加载模型或碰显存（只做「选谁」）
 
@@ -34,6 +34,6 @@
   （`videosub/modelhub/__init__.py` 的 `REQUIRED_ROLES`；缺哪类报哪类）
 - 新管线：`<名字>.py` 实现 `plan(cfg, opts) -> (engines, polish|None)` 与 `process(src, ctx, opts)`，
   再在 `pipelines/__init__.py` 注册；共用步骤写进 `steps.py`
-- 日志带阶段前缀和两级缩进，进度按整 10% 节流；阶段耗时写 `run.phase`
+- 日志统一走 `utils/log.py` 的 `get_logger(<阶段>)`：info 写 stdout（标签是阶段），warn/error 写 stderr（标签是级别），文案不再自带方括号标签、符号或缩进层级；进度按整 10% 节流；阶段耗时写 `run.phase`
 - 早退优先：已有成品字幕、`--srt-only`、`--no-translate` 等不要白跑模型
 - 改完自检：`python zhsub.py --help`、`python zhsub.py --print-models`、`python zhsub.py --memory-report`、`python zhsub.py --fix-scores`、`python cli/check_engines.py --help`

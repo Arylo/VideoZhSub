@@ -1,4 +1,4 @@
-"""小工具：日志、时间格式、表格、找 ffmpeg。"""
+"""小工具：时间格式、表格、找 ffmpeg。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ import math
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
 from . import env
+from .log import get_logger
 
 _WS_ID = re.compile(r"\s+")
 
@@ -20,36 +20,6 @@ VIDEO_EXTS = {
     ".mp4", ".mkv", ".mov", ".avi", ".wmv", ".flv", ".webm", ".m4v",
     ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".rmvb", ".rm", ".3gp", ".vob", ".ogv",
 }
-
-
-def _init_console() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            reconfigure = getattr(stream, "reconfigure", None)
-            if reconfigure is not None:
-                reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-
-
-def log(msg: str = "") -> None:
-    """打印一行。控制台是 GBK（没设 PYTHONUTF8/chcp 65001）时,
-    “✔”这类字符会抛 UnicodeEncodeError——一条横幅不该弄挂一个小时的活。"""
-    try:
-        print(msg, flush=True)
-    except UnicodeEncodeError:
-        enc = getattr(sys.stdout, "encoding", None) or "ascii"
-        try:
-            print((msg or "").encode(enc, "replace").decode(enc, "replace"), flush=True)
-        except Exception:  # noqa: BLE001
-            print((msg or "").encode("ascii", "replace").decode("ascii"), flush=True)
-
-
-def hr(title: str) -> None:
-    log("")
-    log("=" * 66)
-    log(title)
-    log("=" * 66)
 
 
 def fmt_ts(seconds: float) -> str:
@@ -90,7 +60,7 @@ def _first_existing(*candidates: str | None) -> str | None:
             if p.is_file() and (env.IS_WINDOWS or os.access(p, os.X_OK)):
                 return str(p)
         except (OSError, ValueError, RuntimeError) as exc:
-            log(f"[提示] 跳过无效工具路径 {cand!r}: {exc}")
+            get_logger("环境").warn(f"跳过无效工具路径 {cand!r}: {exc}")
     return None
 
 
@@ -110,7 +80,7 @@ def find_tool(name: str, configured: str | None = None,
     which = shutil.which(name)
     if which:
         return which
-    raise SystemExit(f"[错误] 找不到 {name}，请在 .env 里设 {keys[0]}，或写进 PATH。")
+    raise SystemExit(f"找不到 {name}，请在 .env 里设 {keys[0]}，或写进 PATH。")
 
 
 def find_ffprobe(ffmpeg: str) -> str:

@@ -11,9 +11,11 @@ import time
 from pathlib import Path
 
 from ...utils import env  # noqa: F401  (模型目录/缓存靠它先初始化)
+from ...utils.log import get_logger
 from ..params import engine_cfg
-from ...utils.util import log
 from .roles import NLLBAdapter
+
+log = get_logger("翻译")
 
 # 模型在队列里复用：3.3B 光加载就要一两分钟，每个文件都重载受不了
 _CACHE: dict = {}
@@ -28,7 +30,7 @@ class Adapter(NLLBAdapter):
 
         nllb_dir = self.resolve()
         if nllb_dir is None:
-            raise SystemExit(f"[错误] 找不到 {self.label}（{self.meta['files'][0]}）")
+            raise SystemExit(f"找不到 {self.label}（{self.meta['files'][0]}）")
         nllb_dir = str(nllb_dir)
 
         hf_logging.disable_progress_bar()
@@ -56,8 +58,8 @@ class Adapter(NLLBAdapter):
                                         max_length=max_length, num_beams=num_beams)
                 out.extend(tokenizer.batch_decode(tokens, skip_special_tokens=True))
                 done = min(100.0, (start + len(batch)) / max(len(texts), 1) * 100.0)
-                log(f"    NLLB {done:5.1f}%  ({start + len(batch)}/{len(texts)} 句)")
-        log(f"  [NLLB] 完成, 用时 {time.time() - t0:.0f}s")
+                log.info(f"NLLB 翻译进度 {done:5.1f}% ({start + len(batch)}/{len(texts)} 句)")
+        log.info(f"NLLB 翻译完成，用时 {time.time() - t0:.0f}s")
         return out
 
     def _load(self, nllb_dir: str, opts: dict, torch, AutoTokenizer, AutoModelForSeq2SeqLM):
@@ -65,10 +67,10 @@ class Adapter(NLLBAdapter):
         cached = _CACHE.get(nllb_dir)
         if cached:
             tokenizer, model, n_params, quant = cached
-            log(f"  [NLLB] 复用已在内存的模型 ({n_params / 1e9:.2f}B, {quant})")
+            log.info(f"NLLB 复用已在内存的模型 ({n_params / 1e9:.2f}B, {quant})")
             return tokenizer, model, quant
 
-        log("  [NLLB] 加载…")
+        log.info("NLLB 加载…")
         t0 = time.time()
         tokenizer = AutoTokenizer.from_pretrained(nllb_dir, local_files_only=True)
         model = AutoModelForSeq2SeqLM.from_pretrained(nllb_dir, local_files_only=True)
@@ -80,13 +82,13 @@ class Adapter(NLLBAdapter):
         if quant == "auto":
             quant = "int8" if n_params > 1.5e9 else "none"
         if quant == "int8":
-            log(f"  [NLLB] 动态量化 int8 ({n_params / 1e9:.1f}B 参数)，要一两分钟…")
+            log.info(f"NLLB 动态量化 int8 ({n_params / 1e9:.1f}B 参数)，要一两分钟…")
             model = torch.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
             model.eval()
         size_gb = sum(f.stat().st_size for f in Path(nllb_dir).rglob("*") if f.is_file()) / 1e9
         model_name = os.path.basename(nllb_dir.rstrip("/" + os.sep))
-        log(f"  [NLLB] 就绪 ({time.time() - t0:.1f}s, {n_params / 1e9:.2f}B, {quant}) "
-            f"模型={model_name} ({size_gb:.1f}GB)")
+        log.info(f"NLLB 就绪 ({time.time() - t0:.1f}s, {n_params / 1e9:.2f}B, {quant}) "
+                 f"模型={model_name} ({size_gb:.1f}GB)")
         _CACHE.clear()
         _CACHE[nllb_dir] = (tokenizer, model, n_params, quant)
         return tokenizer, model, quant

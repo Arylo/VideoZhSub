@@ -1,9 +1,10 @@
 # v0.2.0 里程碑
 
 - 状态：In-progress
-- 当前计划：[PLAN-1](plan/PLAN-1.md)
+- 当前计划：[PLAN-3](plan/PLAN-3.md)
 
 ## 工单
+
 
 
 
@@ -19,6 +20,7 @@
 - [VZS-2](../../tickets/VZS-2/TICKET.md)：远端同步请求被 Cloudflare 按客户端签名拦成 403
 - [VZS-3](../../tickets/VZS-3/TICKET.md)：远端同步 5xx 缺少响应体摘要与重试退避
 - [VZS-4](../../tickets/VZS-4/TICKET.md)：推送分页过大触发 D1 单次调用语句上限
+- [VZS-14](../../tickets/VZS-14/TICKET.md)：统一命令行日志格式
 - [VZS-23](../../tickets/VZS-23/TICKET.md)：工单评论同时记录 Agent 名与模型名
 
 ## Comments
@@ -42,3 +44,15 @@
 状态流转：`ToDo` → `In-progress`。
 
 开始 v0.2.0 开发：首批推进 VZS-23，其余工单按 PLAN-1 分批进行。
+
+### deepseek-flash@DSH 2026-12-26T19:11:02+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-2](plan/PLAN-2.md)，替代 [PLAN-1](plan/PLAN-1.md)。变化与依据见新计划。
+
+### deepseek-flash@DSH 2026-12-26T19:32:02+08:00
+
+基于 intergration/v0.2.0@13efc2（tree 6e0300）
+
+新增当前计划：[PLAN-3](plan/PLAN-3.md)，替代 [PLAN-2](plan/PLAN-2.md)。变化与依据见新计划。

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...utils.log import get_logger
 from .. import download, resolve
 from .base import Adapter
 
@@ -146,20 +147,22 @@ class GGUFProtocol:
 class ManualAdapter(Adapter):
     """json 里有 repo + files 就能自动下；连来源都没写的只能手动放。"""
 
-    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
+    def fetch(self, log=None, dry_run: bool = False, force: bool = False) -> bool:
+        if log is None:
+            log = get_logger("下载")
         repo, files = self.meta.get("repo"), self.meta.get("files") or []
         if repo and files:
             as_dir = self.meta.get("kind") == "dir"
             remote = self.meta.get("remote") or files[0]
             if dry_run:
-                log(f"[plan] {self.label}: "
-                    + (f"下载 {repo} -> {files[0]}" if as_dir else f"下载 {repo}/{remote}"))
+                log.info(f"{self.label} 下载计划："
+                         + (f"{repo} -> {files[0]}" if as_dir else f"{repo}/{remote}"))
                 return True
             return (download.hf_snapshot(self.meta, log=log, force=force) if as_dir
                     else download.hf_file(self.meta, log=log, force=force))
         dest = resolve.models_dir() / files[0] if files else resolve.models_dir()
         where = f"（来源 {repo}）" if repo else ""
-        log(f"[manual] {self.label}: 需手动放到 {dest}{where}")
+        log.warn(f"{self.label} 需手动放到 {dest}{where}")
         return False
 
     def load(self, cfg: dict, **kw) -> Any:
@@ -170,9 +173,11 @@ class ManualAdapter(Adapter):
 class GGUFAdapter(Adapter):
     """llama.cpp 那类：一个 .gguf 文件，翻译/清洗用。"""
 
-    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
+    def fetch(self, log=None, dry_run: bool = False, force: bool = False) -> bool:
+        if log is None:
+            log = get_logger("下载")
         if dry_run:
-            log(f"[plan] {self.label}: 下载 {self.meta['repo']}/{self.meta['files'][0]}")
+            log.info(f"{self.label} 下载计划：{self.meta['repo']}/{self.meta['files'][0]}")
             return True
         if self.meta.get("kind") == "dir":
             return download.hf_snapshot(self.meta, log=log, force=force)

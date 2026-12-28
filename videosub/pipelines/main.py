@@ -27,16 +27,17 @@ from videosub.services import work_lock
 from videosub.services.subtitles import output_paths
 from videosub.utils import env
 from videosub.utils.env import ROOT as REPO_ROOT
+from videosub.utils.log import get_logger
 from videosub.utils.util import (
     VIDEO_EXTS,
     find_ffprobe,
     find_tool,
     fmt_dur,
-    hr,
-    log,
     output_mode,
     prepare_hf_env,
 )
+
+log = get_logger("启动")
 
 
 def already_done(src: Path, cfg: dict, mode: str) -> bool:
@@ -64,6 +65,7 @@ def collect_targets(raw: list[str], cfg: dict | None = None,
                     mode: str = "srt", recursive: bool = False) -> tuple[list[Path], int]:
     """把拖进来的文件/文件夹展开成一个有序队列（去重、跳过已生成的）。"""
     cfg = cfg or {}
+    video = get_logger("视频")
     suffix = (cfg.get("video", {}) or {}).get("suffix_same_ext", "_中文字幕")
     found: list[Path] = []
     for item in raw:
@@ -74,11 +76,11 @@ def collect_targets(raw: list[str], cfg: dict | None = None,
             found.extend(sorted(in_folder, key=_natural_key))
         elif path.is_file():
             if path.suffix.lower() not in VIDEO_EXTS:
-                log(f"  [跳过] 不是视频文件: {path.name}")
+                video.warn(f"跳过：不是视频文件 {path.name}")
                 continue
             found.append(path)
         else:
-            log(f"  [跳过] 路径不存在: {path}")
+            video.warn(f"跳过：路径不存在 {path}")
 
     seen: set[str] = set()
     queue: list[Path] = []
@@ -93,7 +95,7 @@ def collect_targets(raw: list[str], cfg: dict | None = None,
             skipped += 1
             continue
         if already_done(path, cfg, mode):
-            log(f"  [跳过] 已生成: {path.name}")
+            video.warn(f"跳过：已生成 {path.name}")
             skipped += 1
             continue
         queue.append(path)
@@ -125,18 +127,19 @@ def _child_flags(opts: argparse.Namespace, engines: list[str],
 def _run_child(src: Path, opts: argparse.Namespace, index: int, total: int, *,
                engines: list[str], polish: dict | None) -> int:
     """在一个全新进程里处理一个视频：模型、显存、Vulkan 状态全部重新开始。"""
+    video = get_logger("视频")
     root = str(REPO_ROOT)
     entry = str(Path(root) / "cli" / "zhsub.py")
     cmd = [sys.executable, entry, str(src), "--child"] + _child_flags(
         opts, engines, polish)
-    log(f"  -> 子进程 [{index}/{total}] {src.name}")
+    video.info(f"子进程 {index}/{total} {src.name}")
     try:
         return subprocess.call(cmd, cwd=root)
     except KeyboardInterrupt:
-        log("  已中断。")
+        video.warn("已中断")
         return 130
     except Exception as exc:  # noqa: BLE001
-        log(f"[失败] 起子进程出错: {exc}")
+        video.error(f"起子进程出错: {exc}")
         return 1
 
 
@@ -157,28 +160,31 @@ def run(opts) -> int:
     atexit.register(work_lock.release_all)
     warnings.filterwarnings("ignore", message="pkg_resources is deprecated.*")
     warnings.filterwarnings("ignore", message=".*not in the model state dict.*")
+    model_log = get_logger("模型")
+    report_log = get_logger("报告")
 
     if opts.memory_report:
         from videosub.services import memory as tmmem
 
+        mem_log = get_logger("记忆")
         cfg = {}
         mem = tmmem.open_memory(cfg)
         if mem is None:
-            log("翻译记忆库未启用（translate.memory）。")
+            mem_log.error("翻译记忆库未启用（translate.memory）。")
             return 1
         stats = mem.stats()
-        log(f"记忆库: {mem.path}")
-        log(f"  原文行数: {stats['lines']}")
+        mem_log.info(f"记忆库: {mem.path}")
+        mem_log.info(f"原文行数: {stats['lines']}")
         for engine, info in stats.get("engines", {}).items():
             avg = info.get("avg_score")
             avg_txt = "-" if avg is None else f"{avg:.2f}"
             sec_txt = f"{info['avg_sec']:.2f}s/行" if info.get("avg_sec") else "-"
-            log(f"  {engine_label(engine):16} {info['count']:6} 条   均分 {avg_txt:>6}   {sec_txt}")
+            mem_log.info(f"{engine_label(engine):16} {info['count']:6} 条   均分 {avg_txt:>6}   {sec_txt}")
         best = stats.get("best_by_engine") or {}
         if best:
-            log("  被选为最优: " + "、".join(f"{engine_label(k)}={v}" for k, v in best.items()))
+            mem_log.info("被选为最优: " + "、".join(f"{engine_label(k)}={v}" for k, v in best.items()))
         if stats.get("unscored"):
-            log(f"  ⚠ 还有 {stats['unscored']} 条没分数，跑一次 --fix-scores 补上")
+            mem_log.warn(f"还有 {stats['unscored']} 条没分数，跑一次 --fix-scores 补上")
         mem.close()
         return 0
 
@@ -186,6 +192,7 @@ def run(opts) -> int:
         return fix_scores({})
 
     if opts.clean_work:
+        clean_log = get_logger("清理")
         root = env.data_dir("work")
         freed = 0
         n = 0
@@ -207,36 +214,36 @@ def run(opts) -> int:
                     n += 1
                 stale += int(had_marker)
             except OSError as exc:
-                log(f"  [清理] 跳过 {work.name}: {exc}")
+                clean_log.warn(f"跳过 {work.name}: {exc}")
             finally:
                 work_lock.release(work)
-        log(f"删掉 {n} 个 audio.wav，释放 {freed / 1e9:.2f} GB；清掉 {stale} 个僵死锁；跳过 {skipped} 个使用中或无法锁定的目录")
+        clean_log.info(f"删掉 {n} 个 audio.wav，释放 {freed / 1e9:.2f} GB；清掉 {stale} 个僵死锁；跳过 {skipped} 个使用中或无法锁定的目录")
         return 0
 
     if getattr(opts, "print_models", False):
         cfg = modelhub.apply({})
         for row in modelhub.table():
             state = "OK  " if row["path"] else "缺失"
-            log(f"  {state} {row['label']:26} {row['path'] or row['file']}")
+            model_log.info(f"{state} {row['label']:26} {row['path'] or row['file']}")
         return 0
 
     if not opts.files:
-        log("把视频文件（或包含视频的文件夹）作为参数传给它，可一次给多个。")
-        log("命令行: python cli/zhsub.py <视频/文件夹...> "
-            "[--both|--video-only|--no-translate|--recursive]")
+        log.info("把视频文件（或包含视频的文件夹）作为参数传给它，可一次给多个。")
+        log.info("命令行: python cli/zhsub.py <视频/文件夹...> "
+                 "[--both|--video-only|--no-translate|--recursive]")
         return 1
 
     try:
-        db_file.prepare(log=log)
+        db_file.prepare(log=get_logger("数据库"))
     except (OSError, sqlite3.Error, SystemExit) as exc:
-        log(f"[错误] 数据库启动检查失败：{exc}")
-        log("可用 python cli/migrate.py --status 查看迁移状态。")
+        log.error(f"数据库启动检查失败：{exc}")
+        log.error("可用 python cli/migrate.py --status 查看迁移状态。")
         return 1
 
     try:                       # VAD / ASR / 对齐 / 清洗 / 翻译 / 评分 各至少要有一个
         modelhub.require_roles()
     except SystemExit as exc:
-        log(str(exc))
+        log.error(str(exc))
         return 1
 
     try:                       # 选引擎前先刷新本机模型表；失败不影响主流程
@@ -244,7 +251,7 @@ def run(opts) -> int:
 
         model_db.sync()
     except Exception as exc:  # noqa: BLE001
-        log(f"  [模型表] 本机状态同步失败，继续使用已有记录：{exc}")
+        model_log.warn(f"本机模型表同步失败，继续使用已有记录：{exc}")
 
     opts.output = "both" if opts.both else ("video" if opts.video_only else
                                            ("srt" if opts.srt_only else None))
@@ -260,18 +267,18 @@ def run(opts) -> int:
         picked = [engine_name(x) for x in re.split(r"[,+\s]+", opts.engines) if x.strip()]
         unknown = [p for p in picked if not catalog.can_translate(p)]
         if unknown:
-            log("[错误] 不认识的引擎: " + ", ".join(unknown))
+            model_log.error("不认识的引擎: " + ", ".join(unknown))
             return 1
         disabled = [p for p in picked if catalog.meta(p).get("status", "ok") != "ok"]
         if disabled:
             for name in dict.fromkeys(disabled):
-                log(f"[错误] --engines 指定的模型已停用：{engine_label(name)}（{name}）；"
-                    f"原因：{catalog.meta(name).get('note') or '未提供停用原因'}")
+                model_log.error(f"--engines 指定的模型已停用：{engine_label(name)}（{name}）；"
+                                f"原因：{catalog.meta(name).get('note') or '未提供停用原因'}")
             return 1
         picked = list(dict.fromkeys(picked))
         # translate.engines 是**运行时内存键**（不是配置项）：--engines → plan → 下游都用它
         cfg.setdefault("translate", {})["engines"] = picked
-        log("翻译引擎: " + " + ".join(engine_label(p) for p in picked))
+        log.info("翻译引擎: " + " + ".join(engine_label(p) for p in picked))
         if "nllb" in picked:
             cfg.setdefault("translate", {}).setdefault("nllb", {})["enabled"] = True
     _mod, picked, polish = pipelines.plan_for(opts, cfg)
@@ -279,12 +286,12 @@ def run(opts) -> int:
     if opts.polish:
         pname = engine_name(opts.polish)
         if not catalog.can_translate(pname):
-            log(f"[错误] 不认识的引擎: {opts.polish}")
+            model_log.error(f"不认识的引擎: {opts.polish}")
             return 1
         meta = catalog.meta(pname)
         if meta.get("status", "ok") != "ok":
-            log(f"[错误] --polish 指定的模型已停用：{engine_label(pname)}（{pname}）；"
-                f"原因：{meta.get('note') or '未提供停用原因'}")
+            model_log.error(f"--polish 指定的模型已停用：{engine_label(pname)}（{pname}）；"
+                            f"原因：{meta.get('note') or '未提供停用原因'}")
             return 1
         polish = {"engine": pname, "pct": float(opts.polish_pct or 10)}
     # 模型路径全部由 videosub/modelhub 解析（代码里不写死 gguf 路径）。
@@ -297,23 +304,23 @@ def run(opts) -> int:
             names = "、".join(
                 f"{engine_label(p)}（{((catalog.MODELS.get(p) or {}).get('files') or ['?'])[0]}）"
                 for p in missing)
-            log(f"[错误] --engines 指定的模型文件不存在：{names}")
+            model_log.error(f"--engines 指定的模型文件不存在：{names}")
             return 1
     else:
         available = [p for p in picked if translate_model(cfg, p)]
         dropped = [p for p in picked if p not in available]
         if dropped:
-            log("  [模型] 文件不存在，跳过：" + "、".join(engine_label(p) for p in dropped))
+            model_log.warn("模型文件不存在，跳过：" + "、".join(engine_label(p) for p in dropped))
         picked = available
     if polish_engine and not translate_model(cfg, polish_engine):
         if opts.polish:
             expected = ((catalog.MODELS.get(polish_engine) or {}).get("files") or ["?"])[0]
-            log(f"[错误] --polish 指定的模型文件不存在：{engine_label(polish_engine)}（{expected}）")
+            model_log.error(f"--polish 指定的模型文件不存在：{engine_label(polish_engine)}（{expected}）")
             return 1
-        log(f"  [复译] {engine_label(polish_engine)} 的文件不存在，本次跳过")
+        model_log.warn(f"复译 {engine_label(polish_engine)} 的文件不存在，本次跳过")
         polish = None
     if not picked:
-        log("[错误] 模型表里没有可用的翻译模型（先跑 python -m videosub.modelhub db sync）")
+        model_log.error("模型表里没有可用的翻译模型（先跑 python -m videosub.modelhub db sync）")
         return 1
     cfg["translate"]["engines"] = picked
     mode = output_mode(cfg, opts)
@@ -367,44 +374,45 @@ def run(opts) -> int:
         cfg["asr_aligner"] = None
     wanted = str(acfg.get("gpu_backend") or asr_crisp.default_backend())
     gpu = asr_crisp.gpu_backend(wanted)
-    log(f"ffmpeg : {ctx['ffmpeg']}")
-    log(f"ffprobe: {ctx['ffprobe']}")
-    log(f"asr    : {ctx['asr_model'] or '(未找到：只有带原语言字幕的视频能跑)'}")
-    log(f"aligner: {cfg.get('asr_aligner') or '(未找到/关闭)'}")
+    log.info(f"ffmpeg : {ctx['ffmpeg']}")
+    log.info(f"ffprobe: {ctx['ffprobe']}")
+    log.info(f"asr    : {ctx['asr_model'] or '(未找到：只有带原语言字幕的视频能跑)'}")
+    log.info(f"aligner: {cfg.get('asr_aligner') or '(未找到/关闭)'}")
     _v = (cfg.get("asr", {}) or {})
-    log(f"vad    : {env.expand(_v['vad_model']) if _v.get('vad_model') else '(关闭)'}"
-        + ("" if _v.get("vad", True) else "  [vad=false]"))
-    log(f"gpu    : 首选 {gpu}（实际设备见 ASR 的 native 日志）")
-    log(f"nllb   : {modelhub.resolve.resolve('nllb') or '(未启用)'}")
+    log.info(f"vad    : {env.expand(_v['vad_model']) if _v.get('vad_model') else '(关闭)'}"
+             + ("" if _v.get("vad", True) else "（vad=false）"))
+    log.info(f"gpu    : 首选 {gpu}（实际设备见 ASR 的 native 日志）")
+    log.info(f"nllb   : {modelhub.resolve.resolve('nllb') or '(未启用)'}")
     from videosub.services import llm as llm_local
     _cleaners = clean_engines(cfg)
     _cpath = engine_model(cfg, _cleaners[0]) if _cleaners else ""
-    log("清洗   : " + (" + ".join(_cleaners) if _cleaners else "(未启用)")
-        + (f"  [{_cpath}]" if _cpath else ""))
+    log.info("清洗   : " + (" + ".join(_cleaners) if _cleaners else "(未启用)")
+             + (f"  模型 {_cpath}" if _cpath else ""))
     tcfg = translate_cfg(cfg)
     engines = [str(e).lower() for e in (tcfg.get("engines") or ["nllb"])]
-    log(f"翻译   : {' + '.join(engines)}  -> 择优={tcfg.get('select', 'cometkiwi')}")
-    log(f"输出   : {mode}   (--both / --video-only / --srt-only 可改)")
+    log.info(f"翻译   : {' + '.join(engines)}  -> 择优={tcfg.get('select', 'cometkiwi')}")
+    log.info(f"输出   : {mode}   (--both / --video-only / --srt-only 可改)")
 
     targets, skipped = collect_targets(opts.files, cfg, mode, recursive)
     if not targets:
         if _mem is not None and not is_child:
             sync_remote.finish(_mem, sync_since, cfg, rejects=rejects)
-        log(f"没有需要处理的视频（已跳过 {skipped} 个）。")
+        report_log.info(f"没有需要处理的视频（已跳过 {skipped} 个）。")
         if _mem is not None:
             sync_remote.quota_notice_once(_mem)
         return 0
 
-    log(f"队列   : {len(targets)} 个视频待处理，已跳过 {skipped} 个")
-    log("提示   : 识别走 ASR 模型（GPU 后端见上），长视频会自动切块；校对走 ForcedAligner。")
+    log.info(f"队列   : {len(targets)} 个视频待处理，已跳过 {skipped} 个")
+    log.info("提示   : 识别走 ASR 模型（GPU 后端见上），长视频会自动切块；校对走 ForcedAligner。")
 
     ok = fail = 0
     started = time.time()
+    video = get_logger("视频")
     if not is_child:
-        log("        每个视频单独起一个进程："
-            "显存全部归还，一个文件撑爆显存也不会连累后面的文件。")
+        log.info("每个视频单独起一个进程："
+                 "显存全部归还，一个文件撑爆显存也不会连累后面的文件。")
     for index, src in enumerate(targets, 1):
-        hr(f"[{index}/{len(targets)}] {src.parent}")
+        video.info(f"{index}/{len(targets)} {src.parent}")
         if not is_child:
             code = _run_child(src, opts, index, len(targets),
                               engines=picked, polish=polish)
@@ -426,19 +434,19 @@ def run(opts) -> int:
             if process(src, ctx, opts):
                 ok += 1
         except SystemExit as exc:
-            log(str(exc))
+            video.error(str(exc))
             fail += 1
         except Exception as exc:  # noqa: BLE001
             import traceback
-            traceback.print_exc()
-            log(f"[失败] {src.name}: {exc}")
+            video.error(traceback.format_exc())
+            video.error(f"{src.name}: {exc}")
             fail += 1
         finally:
             # 4B 文本模型一路就 3GB 上下，核显/统一内存的显存总池有限，
             # 攒着不放到第 3 个文件就会 ErrorOutOfDeviceMemory。
             llm_local.release_llm()
 
-    hr(f"完成: 成功 {ok} 个 / 失败 {fail} 个, 总用时 {fmt_dur(time.time() - started)}")
+    report_log.info(f"完成: 成功 {ok} 个 / 失败 {fail} 个, 总用时 {fmt_dur(time.time() - started)}")
     from videosub.services import llm as llm_local
     llm_local.release_llm()
     if _mem is not None:

@@ -19,12 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from videosub.utils.log import get_logger, run_cli  # noqa: E402
+
+log = get_logger("同步")
+
 
 def _model_ids(opts, db_path) -> list[str] | None:
     """把 --model / --all-models / 本机已安装列表统一成 model id；不认识的报 None。"""
     from videosub.modelhub import catalog
     from videosub.services import models_db
-    from videosub.utils.util import log
 
     if opts.all_models:
         names = catalog.by_role("translate")
@@ -36,7 +39,7 @@ def _model_ids(opts, db_path) -> list[str] | None:
                 name = next((key for key, meta in catalog.MODELS.items()
                              if str(meta.get("id") or "") == str(raw)), None)
             if name is None or not catalog.can_translate(name):
-                log(f"[同步] 不认识的翻译模型: {raw}")
+                log.error(f"不认识的翻译模型: {raw}")
                 return None
             names.append(name)
     else:
@@ -53,18 +56,17 @@ def main() -> int:
     from videosub.pipelines import best as best_pipeline, sync_remote  # noqa: PLC0415
     from videosub.pipelines.push_remote_reject import RejectRun  # noqa: PLC0415
     from videosub.services import memory, remote  # noqa: PLC0415
-    from videosub.utils.util import log  # noqa: PLC0415
 
     opts = _args.parser_for(__file__).parse_args()
 
     if not remote.enabled():
-        log("未配置 ZHSUB_SYNC_URL / ZHSUB_SYNC_TOKEN，跳过同步")
+        log.error("未配置 ZHSUB_SYNC_URL / ZHSUB_SYNC_TOKEN，跳过同步")
         return 2
 
     cfg = {"translate": {"memory": {"db": opts.db}}} if opts.db else {}
     mem = memory.open_memory(cfg)
     if mem is None:
-        log("记忆库没打开，跳过")
+        log.error("记忆库没打开，跳过")
         return 1
     try:
         model_ids = _model_ids(opts, mem.path)
@@ -77,7 +79,7 @@ def main() -> int:
                 started = sync_remote.startup(mem, model_ids)
                 best_pipeline.repair_local(mem)
                 if not started:
-                    log("启动同步失败；本次不推送（本地无效评分的清理已按启动规则执行）")
+                    log.error("启动同步失败；本次不推送（本地无效评分的清理已按启动规则执行）")
                     sync_remote.quota_notice_once(mem)
                     return 1
                 sent_lines = sync_remote.push_lines(mem, rejects)
@@ -88,7 +90,7 @@ def main() -> int:
                 pulled_best = sync_remote.finish(mem, since, cfg, rejects=rejects)
                 failed = bool(mem.push_failed)
         except Exception as exc:  # noqa: BLE001 - 手动同步不把异常抛成 traceback
-            log(f"[同步] 手动同步未执行：{type(exc).__name__}: {exc}")
+            log.error(f"手动同步未执行：{type(exc).__name__}: {exc}")
             return 1
     finally:
         mem.close()
@@ -97,10 +99,11 @@ def main() -> int:
                   else "（部分失败，本地待推编号保留为空）")
     else:
         suffix = ""
-    log(f"推送 line {sent_lines} 行、tr {sent_trs} 行；收尾 best 拉取 {pulled_best} 行" + suffix)
+    summary = f"推送 line {sent_lines} 行、tr {sent_trs} 行；收尾 best 拉取 {pulled_best} 行" + suffix
+    (log.error if failed else log.info)(summary)
     sync_remote.quota_notice_once(mem)
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_cli(main))

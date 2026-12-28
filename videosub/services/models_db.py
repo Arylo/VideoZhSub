@@ -31,8 +31,10 @@ from pathlib import Path
 
 from .. import modelhub
 from ..db.sqlite import Store
-from ..utils.util import log as _log
+from ..utils.log import get_logger
 from . import db_file
+
+log = get_logger("模型")
 
 
 def db_path() -> Path:
@@ -120,7 +122,7 @@ class ModelTable(Store):
                         "WHERE name=? AND status <> 'disabled'", (now, row["name"]))
         stats = {"total": len(modelhub.catalog.MODELS), "found": found_count, "missing": missing}
         if log:
-            log(f"  [模型表] {stats['total']} 条：找到 {found_count}，缺失 {missing} → {self.path}")
+            log.info(f"模型表 {stats['total']} 条：找到 {found_count}，缺失 {missing} → {self.path}")
         return stats
 
     def set_fast(self, names: list[str]) -> list[str]:
@@ -129,7 +131,7 @@ class ModelTable(Store):
             selected = {modelhub.catalog.canonical(name) or name for name in names}
             available = set(self.translate_engines())
             for name in selected - available:
-                _log(f"  [warn] {name}: 不是可用的翻译模型，跳过")
+                log.warn(f"{name}: 不是可用的翻译模型，跳过")
             selected &= available
             now = time.time()
             self.db.execute(

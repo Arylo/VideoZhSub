@@ -19,7 +19,9 @@ import random
 
 from videosub.modelhub.params import engine_label, engine_name, translate_cfg
 from videosub.services import models_db
-from videosub.utils.util import log
+from videosub.utils.log import get_logger
+
+log = get_logger("翻译")
 
 # 复译「当前分数最低的百分之几」：原 config 的 translate.fast.worst_pct（10）
 DEFAULT_WORST_PCT = 10.0
@@ -51,9 +53,9 @@ def fast_engines(cfg: dict | None = None, rng=None) -> tuple[list[str], str | No
         return list(dict.fromkeys(base)), None
     picks = rng.sample(pool, k=min(want, len(pool)))
     if not base:
-        log("  [快速模式] 模型表里没有标 is_fast 的翻译模型，这次随机抽 "
-            + " + ".join(engine_label(p) for p in picks)
-            + "（用 python -m videosub.modelhub db fast --set <引擎> 固定下来）")
+        log.warn("快速模式：模型表里没有标 is_fast 的翻译模型，这次随机抽 "
+                 + " + ".join(engine_label(p) for p in picks)
+                 + "（用 python -m videosub.modelhub db fast --set <引擎> 固定下来）")
     engines = list(dict.fromkeys(base + picks))
     return engines, picks[0] if picks else None
 
@@ -75,13 +77,13 @@ def plan(cfg: dict, opts: argparse.Namespace) -> tuple[list[str], dict | None]:
     if opts.engines:
         return list(translate_cfg(cfg).get("engines") or []), _cli_polish(opts)
     picked, lucky = fast_engines(cfg)
-    log("快速模式: " + " + ".join(engine_label(p) for p in picked)
-        + (f"（随机抽到 {engine_label(lucky)}）" if lucky else ""))
+    log.info("快速模式: " + " + ".join(engine_label(p) for p in picked)
+             + (f"（随机抽到 {engine_label(lucky)}）" if lucky else ""))
     extra, pct = fast_polish_engine(cfg, picked)
     polish = None
     if extra:
         polish = {"engine": extra, "pct": pct}
-        log(f"        外加 {engine_label(extra)} 复译分数最低的 P{pct:g} 行")
+        log.info(f"外加 {engine_label(extra)} 复译分数最低的 P{pct:g} 行")
     return picked, polish or _cli_polish(opts)
 
 

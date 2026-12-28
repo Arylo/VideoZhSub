@@ -13,7 +13,7 @@
 - 禁 `os.environ.get("ZHSUB_...")`：变量名只在 `videosub/utils/env.py`，读写用 `env.get/set_default/expand`
 - 禁硬编码盘符 / `Path(__file__).parents[...]` 拼路径：只用 `env.ROOT`、`env.data_dir(...)`
 - 禁自建 `sqlite3.connect`：表结构在 `videosub/migrations/`（`.sql` 建表 + `.py` 搬数据），读写只经 `services/memory.py` / `services/models_db.py`
-- 禁 `print`：一律 `util.log`
+- 禁 `print`：用 `videosub/utils/log.py` 的 `get_logger(<阶段>)`，按语义调用 `info`/`warn`/`error`
 - 禁在模块顶层 import 重型依赖（crispasr / torch / transformers / comet / dotenv）—— 必须函数内延迟导入
 - 禁直接 `crispasr.set_gpu_backend()` / 直接写 `GGML_VK_DISABLE_COOPMAT`：只走 `asr.gpu_backend()` 和 `env.set_default`
 - 禁自己 new `ChatSession`：只有 `llm.get_llm()`（并配 `release_llm()`）

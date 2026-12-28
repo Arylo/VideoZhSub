@@ -12,9 +12,11 @@ import sys
 import time
 from pathlib import Path
 
+from ...utils.log import get_logger
 from ..params import engine_cfg
-from ...utils.util import log
 from .roles import CometAdapter
+
+log = get_logger("打分")
 
 _COMET: dict = {"model": None, "key": None, "tried": False}
 
@@ -137,13 +139,13 @@ class Adapter(CometAdapter):
         """加载打分模型；加载不了就返回 None（不影响主流程）。"""
         ckpt = self.checkpoint(cfg)
         if ckpt is None:
-            log(f"  [CometKiwi] 找不到权重（{Path(self.resolve() or 'models') / 'model.ckpt'}），"
-                f"本次不做打分择优")
+            log.warn(f"CometKiwi 找不到权重（{Path(self.resolve() or 'models') / 'model.ckpt'}），"
+                     f"本次不做打分择优")
             return None
         if _COMET["tried"] and _COMET["key"] == ckpt:
             return _COMET["model"]
         _COMET.update({"tried": True, "key": ckpt, "model": None})
-        log("  [CometKiwi] 加载评分模型…")
+        log.info("CometKiwi 加载评分模型…")
         t0 = time.time()
         try:
             _silence_lightning()
@@ -158,10 +160,10 @@ class Adapter(CometAdapter):
                     model = load_from_checkpoint(ckpt)
                 model.eval()
             _COMET["model"] = model
-            log(f"  [CometKiwi] 就绪 ({time.time() - t0:.1f}s)")
+            log.info(f"CometKiwi 就绪 ({time.time() - t0:.1f}s)")
             return model
         except Exception as exc:  # noqa: BLE001
-            log(f"  [CometKiwi] 加载失败: {exc}")
+            log.warn(f"CometKiwi 加载失败: {exc}")
             return None
 
     def score(self, pairs: list[tuple[str, str]], cfg: dict,
@@ -188,8 +190,8 @@ class Adapter(CometAdapter):
             scores = getattr(result, "scores", None)
             if scores is None:      # 老版本返回 dict-like
                 scores = result["scores"]
-            log(f"  [CometKiwi] 打分 {len(data)} 条, 用时 {time.time() - t0:.0f}s")
+            log.info(f"CometKiwi 打分 {len(data)} 条，用时 {time.time() - t0:.0f}s")
             return [float(s) for s in scores]
         except Exception as exc:  # noqa: BLE001
-            log(f"  [CometKiwi] 打分失败: {exc}")
+            log.warn(f"CometKiwi 打分失败: {exc}")
             return None

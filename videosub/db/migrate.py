@@ -7,7 +7,7 @@
 - 每个文件一个事务：失败整体回滚、不记账，下次打开重来。
 - 先拿写锁（`BEGIN IMMEDIATE`）再复查账本：两个进程同时第一次打开，只有一个真的迁。
 - SQL 用 `sqlite3.complete_statement` 分句，在同一事务内执行，不用会隐式提交的 `executescript`。
-- `.py` 约定一个 `def up(conn, log=print) -> None:`，判断逻辑写在这里。
+- `.py` 约定一个 `def up(conn, log)`：`log` 是调用方传入的 Logger（没传时静默），判断逻辑写在这里。
 """
 
 from __future__ import annotations
@@ -115,14 +115,14 @@ def status(conn: sqlite3.Connection) -> dict[str, str]:
             states[path.name] = "applied"
     states.update(dict.fromkeys(sorted(done.keys() - states.keys()), "missing"))
     if BOOTSTRAP not in states:
-        raise SystemExit(f"[错误] 找不到迁移文件 {BOOTSTRAP}，请检查代码是否完整。")
+        raise SystemExit(f"找不到迁移文件 {BOOTSTRAP}，请检查代码是否完整。")
     return states
 
 def check(conn: sqlite3.Connection) -> None:
     """账本和磁盘上的迁移必须逐一对应、SHA 一致；否则报 SystemExit。"""
     failed = [f"{name} ({state})" for name, state in status(conn).items() if state != "applied"]
     if failed:
-        raise SystemExit("[错误] 迁移未就绪：" + "、".join(failed))
+        raise SystemExit("迁移未就绪：" + "、".join(failed))
 
 def _apply(conn: sqlite3.Connection, path: Path, sha: str, log) -> bool:
     """锁内复查 + 执行一个迁移。返回是否真的跑了（别人已经跑过就 False）。"""
@@ -162,17 +162,17 @@ def run(conn: sqlite3.Connection, log=None, directory: Path | None = None) -> li
             continue
         if done[path.name] != sha:
             raise SystemExit(
-                f"[错误] 迁移 {path.name} 的内容和记账时不一致：\n"
-                f"  记账 {done[path.name][:12]}…  现在 {sha[:12]}…\n"
-                "  已经跑过的迁移不能改（改了不会重跑，结构也就对不上）。\n"
-                "  请恢复已记账的原文件；结构变更另加迁移，不要删除库或账本记录。")
+                f"迁移 {path.name} 的内容和记账时不一致：\n"
+                f"记账 {done[path.name][:12]}…  现在 {sha[:12]}…\n"
+                "已经跑过的迁移不能改（改了不会重跑，结构也就对不上）。\n"
+                "请恢复已记账的原文件；结构变更另加迁移，不要删除库或账本记录。")
     names = {path.name for path in files}
     for name in sorted(set(done) - names):
         if name != BOOTSTRAP:
             raise SystemExit(
-                f"[错误] 账本里有 {name}，磁盘上却没有这个文件：\n"
-                "  库是这个项目更早的版本建的，现在的迁移集合解释不了它。\n"
-                "  请恢复对应迁移文件，或使用与账本匹配的代码版本；不要删除库或账本记录。")
+                f"账本里有 {name}，磁盘上却没有这个文件：\n"
+                "库是这个项目更早的版本建的，现在的迁移集合解释不了它。\n"
+                "请恢复对应迁移文件，或使用与账本匹配的代码版本；不要删除库或账本记录。")
 
     applied = []
     for path, sha in todo:
@@ -180,7 +180,7 @@ def run(conn: sqlite3.Connection, log=None, directory: Path | None = None) -> li
             if _apply(conn, path, sha, log):
                 applied.append(path.name)
                 if log:
-                    log(f"  [迁移] {path.name}")
+                    log.info(f"迁移 {path.name}")
         except (Exception, SystemExit) as exc:
-            raise SystemExit(f"[错误] 迁移 {path.name} 失败：{exc}") from exc
+            raise SystemExit(f"迁移 {path.name} 失败：{exc}") from exc
     return applied

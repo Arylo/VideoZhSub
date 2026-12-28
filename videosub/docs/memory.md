@@ -91,7 +91,8 @@ SELECT engine, COUNT(*) FROM best GROUP BY engine ORDER BY 2 DESC;
 - **采用 / 占比** = 择优后真正写进字幕的条数与占比
 - **合计行 = 最终写进字幕的那批译文**的同一套统计（择优后重算，不是各引擎均分的平均）
 - **用时** = 该模型本集花的墙钟时间（加载 + 翻译 + 打分 + 入库）
-- 加载模型时会打印身份：`[Hy-MT3/翻译] 就绪 (1.0s, ctx=4096, GPU 层 全部) 模型=Hy-MT3-1.8B-Q4_K_M.gguf (hunyuan-dense, 1.13GB)`
+- 加载模型时会输出身份（阶段标签为 `[翻译]`，时间以实际输出为准）：
+  `18:35:51 [翻译] Hy-MT3 就绪 (1.0s, ctx=4096, GPU 层 全部) 模型=Hy-MT3-1.8B-Q4_K_M.gguf (hunyuan-dense, 1.13GB)`
 
 ### 每行耗时也入库
 

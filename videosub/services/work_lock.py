@@ -8,7 +8,9 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from videosub.utils.util import log
+from videosub.utils.log import get_logger
+
+log = get_logger("清理")
 
 _HELD: dict[Path, FileLock] = {}
 
@@ -64,7 +66,7 @@ def acquire(work: Path) -> bool:
     except Timeout:
         return False
     except OSError as exc:
-        log(f"  [工作锁] 无法锁定 {work.name}: {exc}")
+        log.warn(f"无法锁定 {work.name}: {exc}")
         return False
     try:
         if marker.exists() and not _lock_is_stale(marker):
@@ -73,7 +75,7 @@ def acquire(work: Path) -> bool:
         _HELD[work] = guard
         return True
     except OSError as exc:
-        log(f"  [工作锁] 无法写入 {marker}: {exc}")
+        log.warn(f"无法写入 {marker}: {exc}")
         return False
     finally:
         if _HELD.get(work) is not guard:
@@ -92,7 +94,7 @@ def release(work: Path) -> None:
     except FileNotFoundError:
         pass
     except OSError as exc:
-        log(f"  [工作锁] 无法移除 {work.name} 的标记: {exc}")
+        log.warn(f"无法移除 {work.name} 的标记: {exc}")
     finally:
         guard.release()
 

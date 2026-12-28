@@ -22,6 +22,7 @@ from videosub.db import sqlite as db
 from videosub.modelhub import catalog as mod_catalog
 from videosub.services import memory as tmmem
 from videosub.services import models_db
+from videosub.tests.log_capture import Streams, records
 
 # 老库结构：自增 line.id + sha1 key，tr/best 存模型文件名，耗时挤在 tr.sec
 OLD_SQL = """
@@ -801,7 +802,9 @@ class Drop0004BackupTablesMigration(unittest.TestCase):
                 migrate.run(conn)
             self.assertIn(DROP_BACKUP_MIGRATION, str(caught.exception))
             self.assertEqual(denied, ["_old_tr_sec_0004"])
-            conn.set_authorizer(None)
+            # Python 3.10.18 + SQLite 3.54.0 下 set_authorizer(None) 不再解除限制，
+            # 后续读 sqlite_master 会被拒（not authorized）；用恒放行的回调恢复原意。
+            conn.set_authorizer(lambda *_args: sqlite3.SQLITE_OK)
 
             # 0006 没有提交：三张表（含先被 DROP 的两张）与账本都回到执行前。
             self.assertEqual(_backup_tables_0004(conn), list(BACKUP_TABLES_0004))
@@ -1252,21 +1255,33 @@ class MigrationPreflight(unittest.TestCase):
                         mock.patch.object(main.modelhub, "require_roles"),   # 角色检查另有测试
                         mock.patch.object(main.pipelines, "plan_for",
                                           side_effect=gate_passed) as plan,
-                        redirect_stdout(io.StringIO()),
+                        Streams() as streams,
                         self.assertRaises(Planned),
                     ):
                         main.run(opts)
                     plan.assert_called_once()
+                    self.assertEqual(streams.err, [])
 
                     with (
                         mock.patch.object(db_file, "path", return_value=bad),
                         mock.patch.object(main.modelhub, "require_roles"),
                         mock.patch.object(main.pipelines, "plan_for") as plan,
-                        redirect_stdout(io.StringIO()) as out,
+                        Streams() as streams,
                     ):
                         self.assertEqual(main.run(opts), 1)
                     plan.assert_not_called()
-                    self.assertIn("数据库启动检查失败", out.getvalue())
+                    self.assertEqual(streams.out, [("数据库", f"db {bad}")])
+                    err_rec = streams.err
+                    self.assertEqual([label for label, _msg in err_rec], ["错误"] * 5)
+                    self.assertTrue(err_rec[0][1].startswith("数据库启动检查失败：迁移 "))
+                    self.assertIn("的内容和记账时不一致：", err_rec[0][1])
+                    self.assertTrue(err_rec[1][1].startswith("记账 bad…  现在 "))
+                    self.assertEqual(err_rec[2][1],
+                                     "已经跑过的迁移不能改（改了不会重跑，结构也就对不上）。")
+                    self.assertEqual(err_rec[3][1],
+                                     "请恢复已记账的原文件；结构变更另加迁移，不要删除库或账本记录。")
+                    self.assertEqual(err_rec[4], ("错误", "可用 python cli/migrate.py --status 查看迁移状态。"))
+                    self.assertNotIn("数据库启动检查失败", streams.stdout)
 
     def test_cli_apply_status_check_and_failures(self):
         script = Path(__file__).resolve().parents[2] / "cli" / "migrate.py"
@@ -1346,11 +1361,25 @@ class ModelRoles(unittest.TestCase):
             mock.patch.object(main.db_file, "path", return_value=Path(tmp) / "zhsub.db"),
             mock.patch.object(self.modelhub.resolve, "resolve", return_value=None),
             mock.patch.object(main.pipelines, "plan_for") as plan,
-            redirect_stdout(io.StringIO()) as out,
+            Streams() as streams,
         ):
             self.assertEqual(main.run(opts), 1)
         plan.assert_not_called()
-        self.assertIn("一个都没找到", out.getvalue())
+        self.assertIn("一个都没找到", streams.stderr)
+        self.assertNotIn("一个都没找到", streams.stdout)
+        self.assertEqual(streams.out[0], ("数据库", f"db {Path(tmp) / 'zhsub.db'}"))
+        self.assertTrue(all(label == "数据库" and msg.startswith("迁移 ")
+                            for label, msg in streams.out[1:]))
+        self.assertEqual([label for label, _msg in streams.err], ["错误", "错误", "错误"])
+        first = streams.err[0][1]
+        self.assertTrue(first.startswith("这几类模型一个都没找到："))
+        for role_label in ("VAD（role vad）", "ASR（role asr）", "对齐器（role align）",
+                           "清洗（role clean）", "翻译（role translate）", "评分（role score）"):
+            self.assertIn(role_label, first)
+        self.assertEqual(streams.err[1], (
+            "错误", f"把模型放进 {self.modelhub.resolve.models_dir()}，文件名按 adapters/*.json 的 pattern；"))
+        self.assertEqual(streams.err[2], (
+            "错误", "python -m videosub.modelhub verify 可以逐类看缺什么。"))
 
 def _load_doctor():
     """cli/ 不是包，按路径加载（和 cli/_args.py 一个路数）。"""
@@ -1375,22 +1404,42 @@ class Doctor(unittest.TestCase):
                 mock.patch.object(doctor.util, "find_tool", return_value="/bin/ffmpeg"), \
                 mock.patch.object(doctor.util, "find_ffprobe", return_value="/bin/ffprobe"), \
                 mock.patch.object(sys, "argv", ["doctor.py", "--db", str(Path(tmp) / "z.db")]), \
-                redirect_stdout(io.StringIO()) as out:
+                Streams() as streams:
             code = doctor.main()
-        return code, out.getvalue()
+        return code, streams.stdout, streams.stderr
 
     def test_missing_role_is_reported(self):
-        code, out = self._run(lambda *a, **k: None)
+        code, out, err = self._run(lambda *a, **k: None)
         self.assertEqual(code, 1)
-        self.assertIn("对齐器", out)
-        self.assertIn("的 pattern", out)
-        self.assertIn("六类模型", out)
+        out_rec, err_rec = records(out), records(err)
+        self.assertEqual({label for label, _msg in out_rec}, {"体检"})
+        self.assertEqual(records(out)[0], ("体检", "运行环境"))
+        self.assertIn("库还没建", out)
+        for absent in ("对齐器", "的 pattern", "六类模型"):
+            self.assertNotIn(absent, out)
+        self.assertEqual({label for label, _msg in err_rec}, {"警告", "错误"})
+        warnings = [msg for label, msg in err_rec if label == "警告"]
+        self.assertTrue(any("对齐器（align）一个都没有" in msg for msg in warnings))
+        self.assertTrue(any("六类模型各至少一个" in msg and msg.startswith("缺失 ") for msg in warnings))
+        self.assertTrue(any(msg.startswith("缺：") and "对齐器" in msg
+                            and "文件名按 videosub/modelhub/adapters/*.json 的 pattern" in msg
+                            for msg in warnings))
+        self.assertEqual(err_rec[-1], ("错误", "有需要处理的项目：六类模型"))
+        self.assertEqual(sum(1 for label, _msg in err_rec if label == "错误"), 1)
 
     def test_all_present_passes(self):
-        code, out = self._run(lambda name, *a, **k: Path("/models") / name)
+        code, out, err = self._run(lambda name, *a, **k: Path("/models") / name)
         self.assertEqual(code, 0)
-        self.assertIn("体检通过", out)
-        self.assertIn("库还没建", out)
+        self.assertEqual(err, "")
+        out_rec = records(out)
+        self.assertEqual({label for label, _msg in out_rec}, {"体检"})
+        messages = [msg for _label, msg in out_rec]
+        self.assertIn("体检通过：可以跑主管线。", messages)
+        self.assertTrue(any(msg.startswith("OK 迁移：库还没建（") and msg.endswith("），第一次跑主流程会建")
+                            and "z.db" in msg for msg in messages))
+        self.assertTrue(any(msg.startswith("OK 六类模型各至少一个（") for msg in messages))
+        self.assertEqual(messages[0], "运行环境")
+        self.assertNotIn("警告", [label for label, _msg in records(err)])
 
     def test_home_probe_preserves_existing_file_and_leaves_no_temporary_files(self):
         doctor = _load_doctor()
@@ -1399,8 +1448,13 @@ class Doctor(unittest.TestCase):
             existing = home / ".doctor"
             existing.write_bytes(b"existing data")
             with mock.patch.object(doctor.env, "data_dir", return_value=home), \
-                    redirect_stdout(io.StringIO()):
+                    Streams() as streams:
                 self.assertTrue(doctor.check_home())
+            self.assertEqual(streams.out, [
+                ("体检", f"OK 数据目录 {home}"),
+                ("体检", f"模型目录 {home}"),   # doctor.env.data_dir 被 mock 成固定返回 home
+            ])
+            self.assertEqual(streams.err, [])
             self.assertEqual(existing.read_bytes(), b"existing data")
             self.assertEqual(list(home.iterdir()), [existing])
 
@@ -1409,8 +1463,13 @@ class Doctor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "new-home"
             with mock.patch.object(doctor.env, "data_dir", return_value=home), \
-                    redirect_stdout(io.StringIO()):
+                    Streams() as streams:
                 self.assertTrue(doctor.check_home())
+            self.assertEqual(streams.out, [
+                ("体检", f"OK 数据目录 {home}"),
+                ("体检", f"模型目录 {home}"),   # doctor.env.data_dir 被 mock 成固定返回 home
+            ])
+            self.assertEqual(streams.err, [])
             self.assertTrue(home.is_dir())
             self.assertEqual(list(home.iterdir()), [])
 
@@ -1425,11 +1484,16 @@ class Doctor(unittest.TestCase):
               mock.patch.object(doctor, "check_migrations", return_value=True),
               mock.patch.object(doctor, "check_roles", return_value=True),
               mock.patch.object(sys, "argv", ["doctor.py"]),
-              redirect_stdout(io.StringIO()) as out):
+              Streams() as streams):
             self.assertEqual(doctor.main(), 1)
             self.assertEqual(list(Path(tmp).iterdir()), [])
-        self.assertIn("probe denied", out.getvalue())
-        self.assertIn("有需要处理的项目：数据目录", out.getvalue())
+        self.assertEqual(streams.out, [("体检", "运行环境"), ("体检", "数据库"), ("体检", "模型")])
+        self.assertEqual(streams.err, [
+            ("警告", f"缺失 数据目录 {Path(tmp)}（probe denied）"),
+            ("错误", "有需要处理的项目：数据目录"),
+        ])
+        self.assertNotIn("probe denied", streams.stdout)
+        self.assertNotIn("有需要处理的项目", streams.stdout)
 
     def test_probe_write_or_flush_failure_exits_temporary_file_context(self):
         doctor = _load_doctor()
@@ -1440,10 +1504,15 @@ class Doctor(unittest.TestCase):
                 getattr(probe, operation).side_effect = OSError("probe failed")
                 with (mock.patch.object(doctor.env, "data_dir", return_value=Path(tmp)),
                       mock.patch.object(doctor.tempfile, "TemporaryFile", return_value=context),
-                      redirect_stdout(io.StringIO()) as out):
+                      Streams() as streams):
                     self.assertFalse(doctor.check_home())
+                self.assertEqual(streams.out, [])
+                self.assertEqual(streams.err, [
+                    ("警告", f"缺失 数据目录 {Path(tmp)}（probe failed）"),
+                ])
+                self.assertIn("probe failed", streams.stderr)
+                self.assertNotIn("probe failed", streams.stdout)
                 context.__exit__.assert_called_once()
-                self.assertIn("probe failed", out.getvalue())
 
 def _load_cli(name: str):
     """cli/ 下的脚本按路径加载（它们不是包）。"""
@@ -1477,35 +1546,70 @@ class CheckEnginesCli(unittest.TestCase):
               mock.patch.object(mod, "prepare_hf_env"),
               mock.patch.object(mod, "check", side_effect=rows) as check,
               mock.patch.object(mod.models_db, "record_check") as record,
-              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+              Streams() as streams):
             code = mod.main()
-        return code, record.call_args_list, out.getvalue() + err.getvalue(), check.call_count
+        return code, record.call_args_list, streams.stdout, streams.stderr, check.call_count
+
+    @staticmethod
+    def _banner():
+        return "仅支持 GGUF 翻译体检；NLLB 与非翻译角色暂不支持，未体检状态保持不变。"
 
     def test_all_checks_pass_records_ok(self):
-        code, changes, out, checked = self._run([True, True])
+        code, changes, out, err, checked = self._run([True, True])
         self.assertEqual(code, 0)
         self.assertEqual(checked, 2)
         self.assertEqual(changes, [mock.call("hy_mt", "ok", expected_path=None,
                                    expected_updated_at=10, expected_bytes=6),
                                    mock.call("galtransl", "ok", expected_path=None,
                                    expected_updated_at=10, expected_bytes=6)])
-        self.assertNotIn("[FAIL]", out)
+        self.assertEqual(err, "")
+        out_rec = records(out)
+        self.assertEqual({label for label, _msg in out_rec}, {"体检"})
+        messages = [msg for _label, msg in out_rec]
+        self.assertEqual(messages[0], self._banner())
+        self.assertIn("测 Hy-MT3 1.8B (hy_mt)", messages)
+        self.assertIn("测 GalTransl v4 4B (galtransl)", messages)
+        self.assertEqual(messages.count("样例: 译文"), 2)
+        self.assertEqual(messages[-1], "体检通过: hy_mt, galtransl")
+        for name in ("hy_mt", "galtransl"):
+            self.assertTrue(any(msg.startswith(f"通过 {name}") and "load   0.0s" in msg
+                                and "0.0s/行" in msg and "|" not in msg for msg in messages))
+        for stream in (out, err):
+            self.assertNotIn("[FAIL]", stream)
+            self.assertNotIn("失败", stream)
 
     def test_failed_check_records_error_and_stops_immediately(self):
         for statuses in ([False, True], [False, False]):
             with self.subTest(statuses=statuses):
-                code, changes, out, checked = self._run(statuses)
+                code, changes, out, err, checked = self._run(statuses)
                 self.assertEqual(code, 1)
                 self.assertEqual(checked, 1)
                 self.assertEqual(changes, [mock.call("hy_mt", "error", expected_path=None,
                                           expected_updated_at=10, expected_bytes=6)])
-                self.assertIn("[FAIL]", out)
+                self.assertEqual(records(out), [
+                    ("体检", self._banner()),
+                    ("体检", "测 Hy-MT3 1.8B (hy_mt)"),
+                ])
+                detail = f"失败 {'hy_mt':26} {'':14} load {0.0:5.1f}s  {0.0:5.1f}s/行 | 加载失败"
+                self.assertEqual(records(err), [
+                    ("错误", detail),
+                    ("错误", "hy_mt: 加载失败"),
+                ])
+                for stream in (out, err):
+                    self.assertNotIn("[FAIL]", stream)
+                    self.assertNotIn("[警告]", stream)
+                    self.assertNotIn("体检通过", stream)
+                self.assertNotIn("失败", out)
 
     def test_disabled_model_cannot_be_checked_directly(self):
-        code, changes, out, checked = self._run([True], candidates=[])
+        code, changes, out, err, checked = self._run([True], candidates=[])
         self.assertEqual(code, 1)
         self.assertEqual((checked, changes), (0, []))
-        self.assertIn("pending", out)
+        self.assertEqual(records(out), [("体检", self._banner())])
+        self.assertEqual(records(err), [
+            ("错误", "hy_mt: 已禁用，须先恢复 pending 后再体检"),
+        ])
+        self.assertNotIn("pending", out)
 
     def test_removed_disable_bad_flag_exits_before_sync(self):
         mod = _load_cli("check_engines")
@@ -1518,18 +1622,39 @@ class CheckEnginesCli(unittest.TestCase):
         self.assertFalse(hasattr(mod.catalog, "set_status"))
 
     def test_nllb_only_is_not_reported_as_checked_successfully(self):
-        code, changes, out, checked = self._run([True], names=["nllb"])
+        code, changes, out, err, checked = self._run([True], names=["nllb"])
         self.assertEqual((code, checked, changes), (1, 0, []))
-        self.assertIn("跳过", out)
+        self.assertEqual(records(out), [("体检", self._banner())])
+        self.assertEqual(records(err), [
+            ("警告", "跳过不支持的翻译模型: nllb"),
+            ("错误", "没有可体检的 GGUF 翻译模型。"),
+        ])
+        self.assertNotIn("跳过", out)
 
     def test_missing_and_exception_record_status_before_stopping(self):
-        for result, expected in (("missing", "missing"), (RuntimeError("boom"), "error")):
+        for result, expected, label, why, tail in (
+                ("missing", "missing", "hy_mt", "", "hy_mt:"),
+                (RuntimeError("boom"), "error", "Hy-MT3 1.8B", "体检异常: boom",
+                 "hy_mt: 体检异常: boom")):
             with self.subTest(expected=expected):
-                code, changes, out, checked = self._run([result, True])
+                code, changes, out, err, checked = self._run([result, True])
                 self.assertEqual((code, checked), (1, 1))
                 self.assertEqual(changes, [mock.call("hy_mt", expected, expected_path=None,
                                           expected_updated_at=10, expected_bytes=6)])
-                self.assertIn("[错误] hy_mt", out)
+                self.assertEqual(records(out), [
+                    ("体检", self._banner()),
+                    ("体检", "测 Hy-MT3 1.8B (hy_mt)"),
+                ])
+                detail = (f"失败 {label:26} {'':14} load {0.0:5.1f}s  {0.0:5.1f}s/行 "
+                          + (f"| {why}" if why else "")).rstrip()
+                self.assertEqual(records(err), [
+                    ("错误", detail),
+                    ("错误", tail),
+                ])
+                for stream in (out, err):
+                    self.assertNotIn("[FAIL]", stream)
+                    self.assertNotIn("[警告]", stream)
+                self.assertNotIn("失败", out)
 
     def test_check_releases_session_on_load_failure_exception_or_invalid_output(self):
         mod = _load_cli("check_engines")
@@ -1570,52 +1695,65 @@ class FetchCli(unittest.TestCase):
             mock.patch.object(mod.fetch, "fetch", side_effect=fake),
             mock.patch.object(mod.resolve, "resolve", side_effect=fake_resolve),
             mock.patch.object(sys, "argv", ["fetch_models.py", *argv]),
-            redirect_stdout(io.StringIO()) as out,
-            redirect_stderr(io.StringIO()) as err,
+            Streams() as streams,
         ):
             code = mod.main()
         names, kw = seen[0] if seen else ([], {})
-        return code, names, kw, out.getvalue(), err.getvalue()
+        return code, names, kw, streams.stdout, streams.stderr
 
     def test_role_selects_that_role_even_when_all_files_are_missing(self):
-        code, names, kw, _, _ = self._run(["--role", "align", "--dry-run"], resolved=set())
+        code, names, kw, out, err = self._run(["--role", "align", "--dry-run"], resolved=set())
         self.assertEqual(code, 0)
         self.assertEqual(names, mod_catalog.by_role("align"))
         self.assertEqual(kw, {"dry_run": True, "force": False})
+        self.assertEqual((out, err), ("", ""))
 
     def test_role_without_enabled_models_is_an_error(self):
         with mock.patch.object(mod_catalog, "by_role", return_value=[]):
-            code, names, _, _, err = self._run(["--role", "vad"])
+            code, names, _, out, err = self._run(["--role", "vad"])
         self.assertEqual(code, 2)
         self.assertEqual(names, [])
-        self.assertIn("这些角色没有启用的模型: vad", err)
+        self.assertEqual(out, "")
+        self.assertEqual(records(err), [("错误", "这些角色没有启用的模型: vad")])
 
     def test_unknown_role_is_an_error(self):
-        code, names, _, _, err = self._run(["--role", "nope"])
+        code, names, _, out, err = self._run(["--role", "nope"])
         self.assertEqual(code, 2)
         self.assertEqual(names, [])
-        self.assertIn("没有这些角色", err)
+        self.assertEqual(out, "")
+        err_rec = records(err)
+        self.assertEqual(len(err_rec), 1)
+        label, message = err_rec[0]
+        self.assertEqual(label, "错误")
+        self.assertTrue(message.startswith("没有这些角色: nope（可选: "))
+        for role in ("translate", "clean", "asr", "align", "vad", "score"):
+            self.assertIn(role, message)
+        self.assertEqual(err.count("[错误]"), 1)
+        self.assertNotIn("[警告]", err)
 
     def test_force_reaches_fetch_layer(self):
-        code, names, kw, _, _ = self._run(["hy_mt", "--force", "--dry-run"])
+        code, names, kw, out, err = self._run(["hy_mt", "--force", "--dry-run"])
         self.assertEqual(code, 0)
         self.assertEqual(names, ["hy_mt"])
         self.assertEqual(kw, {"dry_run": True, "force": True})
+        self.assertEqual((out, err), ("", ""))
 
     def test_force_defaults_to_off(self):
-        code, names, kw, _, _ = self._run(["hy_mt", "--dry-run"])
+        code, names, kw, out, err = self._run(["hy_mt", "--dry-run"])
         self.assertEqual(code, 0)
         self.assertEqual(names, ["hy_mt"])
         self.assertEqual(kw, {"dry_run": True, "force": False})
+        self.assertEqual((out, err), ("", ""))
 
     def test_missing_flag_was_removed(self):
         mod = _load_cli("fetch_models")
         with (mock.patch.object(sys, "argv", ["fetch_models.py", "--missing"]),
-              redirect_stderr(io.StringIO()) as err,
+              Streams() as streams,
               self.assertRaises(SystemExit) as caught):
             mod.main()
         self.assertEqual(caught.exception.code, 2)
-        self.assertIn("unrecognized arguments: --missing", err.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertIn("unrecognized arguments: --missing", streams.stderr)
 
 if __name__ == "__main__":
     unittest.main()

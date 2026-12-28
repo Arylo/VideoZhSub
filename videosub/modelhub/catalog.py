@@ -34,37 +34,37 @@ def slugify(label: str) -> str:
 def _load() -> dict[str, dict]:
     files = sorted(ADAPTERS_DIR.glob("*.json"))
     if not files:
-        raise SystemExit(f"[错误] {ADAPTERS_DIR} 里没有任何模型定义（*.json）")
+        raise SystemExit(f"{ADAPTERS_DIR} 里没有任何模型定义（*.json）")
     models: dict[str, dict] = {}
     for path in files:
         meta = json.loads(io.open(path, encoding="utf-8").read())
         if not isinstance(meta, dict):
-            raise SystemExit(f"[错误] {path} 必须是 JSON 对象")
+            raise SystemExit(f"{path} 必须是 JSON 对象")
         name = meta.get("name")
         if not name:
-            raise SystemExit(f"[错误] {path} 缺 name（代码里用的键，如 hy_mt）")
+            raise SystemExit(f"{path} 缺 name（代码里用的键，如 hy_mt）")
         if name in models:
-            raise SystemExit(f"[错误] {path} 的 name={name} 和别的模型重复")
+            raise SystemExit(f"{path} 的 name={name} 和别的模型重复")
         for field in ("id", "label", "roles", "files", "pattern"):
             if not meta.get(field):
-                raise SystemExit(f"[错误] {path} 缺 {field}")
+                raise SystemExit(f"{path} 缺 {field}")
         mid = meta["id"]
         if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
             raise SystemExit(
-                f"[错误] {path.name}: id 必须是 26 位大写 ULID（现在是 {mid!r}）"
+                f"{path.name}: id 必须是 26 位大写 ULID（现在是 {mid!r}）"
             )
         if any(m["id"] == mid for m in models.values()):
-            raise SystemExit(f"[错误] {path.name}: id={mid} 和别的模型重复（id 是入库身份，必须唯一）")
+            raise SystemExit(f"{path.name}: id={mid} 和别的模型重复（id 是入库身份，必须唯一）")
         if isinstance(meta["roles"], str):
             meta["roles"] = [meta["roles"]]
         bad = [r for r in meta["roles"] if r not in VALID_ROLES]
         if bad:
-            raise SystemExit(f"[错误] {path}: 未知 role {bad}（可选 {list(VALID_ROLES)}）")
+            raise SystemExit(f"{path}: 未知 role {bad}（可选 {list(VALID_ROLES)}）")
         if slugify(meta["label"]) != path.stem:
-            raise SystemExit(f"[错误] {path.name}: 文件名应为 slug(label) = "
+            raise SystemExit(f"{path.name}: 文件名应为 slug(label) = "
                              f"{slugify(meta['label'])}.json")
         if not path.with_suffix(".py").is_file():
-            raise SystemExit(f"[错误] {path.name} 旁边缺同名适配器 {path.stem}.py")
+            raise SystemExit(f"{path.name} 旁边缺同名适配器 {path.stem}.py")
         meta.setdefault("kind", DEFAULT_KIND)
         meta.setdefault("status", "ok")
         models[name] = meta

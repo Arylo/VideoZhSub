@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from .util import log
-
 import math
 import re
+
+from .log import get_logger
 
 _ZHCONV = None
 
@@ -108,7 +108,7 @@ def simplify(text: str) -> str:
             import zhconv  # type: ignore
             _ZHCONV = zhconv
         except Exception:
-            log("  [提示] 未找到 zhconv，保留原始字形（繁/简不转换）")
+            get_logger("环境").warn("未找到 zhconv，保留原始字形（繁/简不转换）")
             _ZHCONV = False
     if not _ZHCONV:
         return text

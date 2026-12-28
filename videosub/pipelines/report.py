@@ -6,29 +6,32 @@ import statistics
 from pathlib import Path
 
 from ..modelhub.params import engine_label
-from ..utils.util import _percentile, _render_table, fmt_dur, hr, log
+from ..utils.log import get_logger
+from ..utils.util import _percentile, _render_table, fmt_dur
+
+log = get_logger("报告")
 
 
 def print_report(src: Path, stats: dict | None, total_lines: int, out_cues: int,
                  clean_info: dict | None = None, phases: dict | None = None,
                  segments: list[dict] | None = None) -> None:
     """每个视频跑完的统计报告：各模型翻了多少行、均分、被采用多少、花了多久。"""
-    hr(f"报告 {src.name}")
+    log.info(f"报告 {src.name}")
     stats = stats or {}
     lines = max(1, total_lines)
-    log(f"  字幕行数 {total_lines}" + (f"  →  输出 {out_cues} 条" if out_cues else ""))
+    log.info(f"字幕行数 {total_lines}" + (f"  →  输出 {out_cues} 条" if out_cues else ""))
     if phases:
         parts = [f"{name} {fmt_dur(phases.get(key, 0))}"
                  for name, key in (("识别", "asr"), ("清洗", "clean"), ("翻译", "translate"))
                  if phases.get(key)]
         if phases.get("total") or parts:
-            log(f"  本集用时 {fmt_dur(phases.get('total', 0))}"
-                + (f"（{' / '.join(parts)}）" if parts else ""))
+            log.info(f"本集用时 {fmt_dur(phases.get('total', 0))}"
+                     + (f"（{' / '.join(parts)}）" if parts else ""))
     if clean_info:
         parts = [f"{engine_label(k)} 删{v.get('dropped', 0)}行"
                  for k, v in clean_info.items() if isinstance(v, dict)]
         if parts:
-            log("  清洗融合 " + "，".join(parts))
+            log.info("清洗融合 " + "，".join(parts))
 
     engines = stats.get("engines") or []
     if not engines and stats.get("wins"):
@@ -39,7 +42,7 @@ def print_report(src: Path, stats: dict | None, total_lines: int, out_cues: int,
                     "avg_score": mean.get(k), "wins": v, "seconds": 0.0}
                    for k, v in wins.items()]
     if not engines:
-        log("  （这一集没有走翻译，没有引擎明细）")
+        log.info("（这一集没有走翻译，没有引擎明细）")
         return
 
     rows = []
@@ -96,18 +99,19 @@ def print_report(src: Path, stats: dict | None, total_lines: int, out_cues: int,
     rows.append(["合计", "", "", "", final_mean, final_sd, final_p90, final_p95,
                  final_lo, final_hi, str(total_used),
                  f"{total_used / max(out_cues, 1) * 100:.0f}%", fmt_dur(total_time)])
-    log("")
     for line_text in _render_table(
             ["引擎", "模型文件", "翻译", "占行数", "均分", "标准差", "P90", "P95",
              "最低", "最高", "采用", "占比", "用时"],
             rows,
             aligns=["<", "<", ">", ">", ">", ">", ">", ">", ">", ">", ">", ">", ">"],
             maxw=[14, 20, 5, 6, 7, 7, 7, 7, 7, 7, 5, 5, 6]):
-        log("  " + line_text)
+        text = line_text.strip()
+        if text:
+            log.info(text)
     if stats.get("untranslated"):
-        log(f"  另有 {stats['untranslated']} 句没拿到合格译文，保留原文")
+        log.info(f"另有 {stats['untranslated']} 句没拿到合格译文，保留原文")
     if final_scores:
-        log(f"  合计 均分{final_mean} / σ{final_sd} / P90 {final_p90} / P95 {final_p95}"
-            f" / {final_lo}~{final_hi} = 最终字幕（择优后 {len(final_scores)} 条）")
-    log("  注：分数为 CometKiwi ×100（0~100）；占行数 = 给出合格译文的行数占比；"
-        "采用 = 择优后写进字幕的条数；P90/P95 越接近均分说明尾部越稳")
+        log.info(f"合计 均分{final_mean} / σ{final_sd} / P90 {final_p90} / P95 {final_p95}"
+                 f" / {final_lo}~{final_hi} = 最终字幕（择优后 {len(final_scores)} 条）")
+    log.info("注：分数为 CometKiwi ×100（0~100）；占行数 = 给出合格译文的行数占比；"
+             "采用 = 择优后写进字幕的条数；P90/P95 越接近均分说明尾部越稳")

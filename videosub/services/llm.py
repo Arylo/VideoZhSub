@@ -19,6 +19,7 @@ from typing import Any
 from ..modelhub.params import model_path
 from ..utils import env
 from ..utils.gguf import gguf_meta
+from ..utils.log import get_logger
 from ..utils.text import (meaningless, plausible_clean, plausible_translation,
                     regex_clean, strip_think, uniquify)
 
@@ -67,11 +68,11 @@ def _default_protocol():
 class LocalLLM:
     """一条 GGUF 会话，清洗与翻译共用。失败就静默降级，不阻断主流程。"""
 
-    def __init__(self, cfg: dict, log=print, path: str | None = None, role: str = "",
+    def __init__(self, cfg: dict, log=None, path: str | None = None, role: str = "",
                  gpu_layers: int | None = None, label: str | None = None,
                  protocol=None):
         self.cfg = cfg
-        self.log = log
+        self.log = log if log is not None else get_logger("模型")
         self.role = role
         self.tag = label            # 日志里的名字（TranslateGemma / Hy-MT3 …）
         self.protocol = protocol or _default_protocol()
@@ -112,7 +113,7 @@ class LocalLLM:
                 try:
                     self._open(0)
                     self.cpu_only = True
-                    self.log(f"  [{self.label}] 显存不够（{exc}），改用 CPU")
+                    self.log.warn(f"{self.label} 显存不够（{exc}），改用 CPU")
                 except Exception as exc2:  # noqa: BLE001
                     self.error = f"加载失败: {exc2}"
                     self.chat = None
@@ -137,9 +138,9 @@ class LocalLLM:
         self.chat = chat
         self.layers = layers
         meta = gguf_meta(self.path)
-        self.log(f"  [{self.label}] 就绪 ({time.time() - t0:.1f}s, ctx={chat.n_ctx}, "
-                 f"GPU 层 {'全部' if layers < 0 else layers}) "
-                 f"模型={os.path.basename(self.path)} ({meta['arch']}, {meta['size_gb']}GB)")
+        self.log.info(f"{self.label} 就绪 ({time.time() - t0:.1f}s, ctx={chat.n_ctx}, "
+                      f"GPU 层 {'全部' if layers < 0 else layers}) "
+                      f"模型={os.path.basename(self.path)} ({meta['arch']}, {meta['size_gb']}GB)")
 
     @property
     def usable(self) -> bool:
@@ -174,7 +175,7 @@ class LocalLLM:
         """会话出错就关掉，换 CPU 重开一次；只尝试一次，免得无限循环。"""
         if self.cpu_only or not self.path:
             return False
-        self.log(f"  [{self.label}] 会话出错（{exc}），改用 CPU 重开")
+        self.log.warn(f"{self.label} 会话出错（{exc}），改用 CPU 重开")
         self.close()
         try:
             self._open(0)
@@ -209,7 +210,7 @@ class LocalLLM:
         uniq, mapping_idx = uniquify(texts)
         if len(uniq) != len(texts):
             report["deduped"] = len(texts) - len(uniq)
-            self.log(f"    [清洗] 重复台词 {report['deduped']} 行，只送 {len(uniq)} 行")
+            self.log.info(f"重复台词 {report['deduped']} 行，只送 {len(uniq)} 行")
 
         line_pieces: list[list[int]] = []
         flat: list[str] = []
@@ -232,7 +233,7 @@ class LocalLLM:
                 try:
                     mapping = self._run(system, batch)
                 except Exception as exc:  # noqa: BLE001
-                    self.log(f"    [清洗] 本批失败({exc})，改用正则兜底")
+                    self.log.warn(f"本批清洗失败({exc})，改用正则兜底")
             for offset, original in enumerate(batch):
                 got = mapping.get(offset + 1)
                 if got is None or not plausible_clean(original, got):
@@ -247,8 +248,8 @@ class LocalLLM:
                 cleaned = polished
                 cleaned_flat[start + offset] = None if meaningless(cleaned) else cleaned
             done = min(len(flat_uniq), start + len(batch))
-            self.log(f"    [清洗] {done / len(flat_uniq) * 100:5.1f}%  "
-                     f"({done}/{len(flat_uniq)} 小句)")
+            self.log.info(f"清洗 {done / len(flat_uniq) * 100:5.1f}%  "
+                          f"({done}/{len(flat_uniq)} 小句)")
 
         result_uniq: list[str | None] = []
         detail_uniq: list[list[dict]] = []
@@ -290,7 +291,7 @@ class LocalLLM:
             try:
                 mapping = self._run(system, batch, temperature=temperature)
             except Exception as exc:  # noqa: BLE001
-                self.log(f"    [{self.label}] 本批翻译失败({exc})")
+                self.log.warn(f"{self.label} 本批翻译失败({exc})")
             per_line = (time.time() - t_batch) / max(len(batch), 1)
             for offset in range(len(batch)):
                 sec_uniq[start + offset] = round(per_line, 3)
@@ -305,7 +306,7 @@ class LocalLLM:
                 if plausible_translation(original, got, tgt_is_cjk, tgt_code):
                     out_uniq[start + offset] = got
             done = min(len(uniq), start + len(batch))
-            self.log(f"    [{self.label}] 翻译 {done / len(uniq) * 100:5.1f}%  ({done}/{len(uniq)} 句)")
+            self.log.info(f"{self.label} 翻译 {done / len(uniq) * 100:5.1f}%  ({done}/{len(uniq)} 句)")
         self.last_sec_per_line = [sec_uniq[i] for i in mapping_idx]
         return [out_uniq[i] for i in mapping_idx]
 
@@ -330,7 +331,7 @@ class LocalLLM:
                                            top_k=1 if temp <= 0 else 40,
                                            top_p=1.0 if temp <= 0 else 0.95)
             except Exception as exc:  # noqa: BLE001
-                self.log(f"    [{self.label}] 单句翻译失败({exc})")
+                self.log.warn(f"{self.label} 单句翻译失败({exc})")
                 out.append(None)
                 secs.append(round(time.time() - t_one, 3))
                 continue
@@ -375,7 +376,7 @@ class LocalLLM:
             try:
                 mapping = self._run(system, batch, temperature=temp)
             except Exception as exc:  # noqa: BLE001
-                self.log(f"    [{self.label}] 本批翻译失败({exc})")
+                self.log.warn(f"{self.label} 本批翻译失败({exc})")
             per_line = round((time.time() - t_batch) / max(len(batch), 1), 3)
             chunk: list[tuple[int, str | None, float | None]] = []
             for offset, original in enumerate(batch):
@@ -402,7 +403,7 @@ class LocalLLM:
 _LLMS: dict[str, LocalLLM] = {}
 
 
-def get_llm(cfg: dict, log=print, path: str | None = None, role: str = "",
+def get_llm(cfg: dict, log=None, path: str | None = None, role: str = "",
             gpu_layers: int | None = None, label: str | None = None,
             protocol=None) -> LocalLLM:
     """按 (用途, 模型文件, GPU 层数, 名字) 缓存会话。

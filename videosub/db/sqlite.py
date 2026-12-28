@@ -24,7 +24,7 @@ def connect(path: Path | str, log=None) -> sqlite3.Connection:
     with contextlib.suppress(sqlite3.Error):
         conn.execute("PRAGMA journal_mode=WAL")
     if log:
-        log(f"  [db] {db}")
+        log.info(f"db {db}")
     return conn
 
 
@@ -32,7 +32,7 @@ def connect_readonly(path: Path | str) -> sqlite3.Connection:
     """只读打开（统计/报表类工具用）：不建表、不迁移、库不存在就报错而不是建空库。"""
     db = Path(path)
     if not db.is_file():
-        raise SystemExit(f"[错误] 找不到库文件: {db}")
+        raise SystemExit(f"找不到库文件: {db}")
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn

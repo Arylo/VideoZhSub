@@ -27,9 +27,12 @@ from videosub.modelhub.params import (
 from videosub.services import llm as llm_local
 from videosub.services import memory as tmmem
 from videosub.utils.text import valid_language, valid_translation
-from videosub.utils.util import _percentile, log
+from videosub.utils.log import get_logger
+from videosub.utils.util import _percentile
 
 from .scoring import polish_targets
+
+log = get_logger("翻译")
 
 
 def _best_model_id(engine: str, index: int, fresh: dict[str, set[int]],
@@ -69,7 +72,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
     valid_indices = [i for i, value in enumerate(allowed) if value]
     valid_n = len(valid_indices)
     if valid_n != n_lines:
-        log(f"  [跳过] {n_lines - valid_n} 句原文或语种代码无效，不翻译、不评分、不入库")
+        log.warn(f"跳过：{n_lines - valid_n} 句原文或语种代码无效，不翻译、不评分、不入库")
     if not valid_indices:
         stats: dict = {"engine": str(tcfg.get("select", "cometkiwi")).lower(),
                        "wins": {}, "engines": [], "chosen_scores": [None] * n_lines}
@@ -106,7 +109,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             cached[i] = hit
         hits = sum(1 for c in cached if c and c.get("models"))
         if hits:
-            log(f"  [记忆] {hits}/{valid_n} 句命中翻译库（{mem.path.name}）")
+            log.info(f"{hits}/{valid_n} 句命中翻译库（{mem.path.name}）")
 
     # ── CometKiwi：按需加载（第一次要打分时才花那 20 秒）─────────────────────
     comet: dict = {"model": None, "tried": False, "batch": 8}
@@ -138,7 +141,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         strategy = BatchPipeline()
     else:
         strategy = choose(can_resident)
-    log("  [管线] " + strategy.describe)
+    log.info("管线: " + strategy.describe)
 
     def score_now(pairs: list[tuple[str, str]]) -> list[float] | None:
         """CometKiwi 原始分 0~1，这里统一放大到 0~100（库里也只存 0~100）。"""
@@ -171,8 +174,8 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 for i in idxs]
             written = mem.save_many(rows)
             scored = sum(1 for i in idxs if scores[name][i] is not None)
-            log(f"    [记忆] {engine_label(name)} 写入 {written} 条"
-                f"（{scored}/{len(idxs)} 条带分）")
+            log.info(f"{engine_label(name)} 写入 {written} 条"
+                     f"（{scored}/{len(idxs)} 条带分）")
 
     def retry_invalid(name, idxs, got, retry, llm=None) -> list[int]:
         """本路无效结果最多重试一次；原文兜底不参与候选择优。"""
@@ -186,12 +189,12 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             bad.append(i)
         if not bad or not tcfg.get("retry_missing", True):
             return []
-        log(f"  [重译] {engine_label(name)} {len(bad)} 句无效译文，原会话重试一次…")
+        log.info(f"{engine_label(name)} 重译 {len(bad)} 句无效译文，原会话重试一次…")
         started_retry = time.time()
         try:
             out = retry(bad) or []
         except (Exception, SystemExit) as exc:
-            log(f"  [重译] {engine_label(name)} 失败，交由其他引擎/原文：{exc}")
+            log.warn(f"{engine_label(name)} 重译失败，交由其他引擎/原文：{exc}")
             return []
         line_secs = (getattr(llm, "last_sec_per_line", []) or []
                      if llm is not None else
@@ -206,7 +209,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 misses[name].discard(i)
                 fresh[name].add(i)
                 fixed.append(i)
-        log(f"  [重译] {engine_label(name)} 补回 {len(fixed)} 句")
+        log.info(f"{engine_label(name)} 重译补回 {len(fixed)} 句")
         return fixed
 
     # ── 各引擎翻译 ──────────────────────────────────────────────────────────
@@ -235,7 +238,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 else:
                     need.append(i)
             if need:
-                log(f"  [{label}] 新译 {len(need)} 句（记忆库已有 {valid_n - len(need)} 句）")
+                log.info(f"{label} 新译 {len(need)} 句（记忆库已有 {valid_n - len(need)} 句）")
                 _t_mt = time.time()
                 adapter = adapters.get(name)
                 results[name] = got_m
@@ -255,7 +258,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                     [own_src[i] for i in bad], cfg, src_flores, tgt_flores))
                 models_used.setdefault(name, os.path.basename(engine_model(cfg, name) or ""))
             else:
-                log(f"  [{label}] 全部命中记忆库，跳过（{valid_n} 句）")
+                log.info(f"{label} 全部命中记忆库（{valid_n} 句）")
             results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got_m)]
             persist(name, sorted(fresh[name]))
         elif name in llm_engines:
@@ -281,28 +284,28 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                 else:
                     need.append(i)
             if not need:
-                log(f"  [{label}] 全部命中记忆库，跳过（{valid_n} 句）")
+                log.info(f"{label} 全部命中记忆库（{valid_n} 句）")
                 results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got)]
                 return
             resolved = translate_model(cfg, name)
             if not resolved:
-                log(f"  [{label}] 跳过（还没有模型文件："
-                    f"{os.path.basename(engine_model(cfg, name) or '?')}）")
+                log.warn(f"{label} 跳过（还没有模型文件："
+                         f"{os.path.basename(engine_model(cfg, name) or '?')}）")
                 for i in need:
                     misses[name].add(i)
                 results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got)]
                 return
-            llm = adapters.load(name, cfg, log=log, path=resolved, role="翻译",
+            llm = adapters.load(name, cfg, log=get_logger("翻译"), path=resolved, role="翻译",
                                     gpu_layers=engine_layers(cfg, name), label=label,
                                     prompt=engine_prompt(cfg, name))
             if not llm.usable:
-                log(f"  [{label}] 跳过（{llm.error or '不可用'}）")
+                log.warn(f"{label} 跳过（{llm.error or '不可用'}）")
                 for i in need:
                     misses[name].add(i)
                 results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got)]
                 return
             models_used[name] = os.path.basename(llm.path or resolved or "")
-            log(f"  [{label}] 新译 {len(need)} 句（记忆库已有 {valid_n - len(need)} 句）")
+            log.info(f"{label} 新译 {len(need)} 句（记忆库已有 {valid_n - len(need)} 句）")
             secs[name] = [None] * n_lines
             src_list = [own_src[i] for i in need]
             # 先挂上去（同一个 list 对象，不是副本）：策略里调 persist() 时
@@ -318,9 +321,9 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             persist(name, fixed)
             results[name] = [g if g is not None else own_src[i] for i, g in enumerate(got)]
             if misses[name]:
-                log(f"  [{label}] {len(misses[name])} 句没翻出来，这些行交由其他引擎/原文")
+                log.warn(f"{label} {len(misses[name])} 句没翻出来，这些行交由其他引擎/原文")
         else:
-            log(f"  [跳过] 未知引擎: {name}")
+            log.warn(f"跳过：未知引擎: {name}")
 
     timing: dict[str, float] = {}
     for name in engines:
@@ -328,7 +331,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         try:
             _translate_one(name)
         except (Exception, SystemExit) as exc:
-            log(f"  [{engine_label(name)}] 翻译失败，交由其他引擎/原文：{exc}")
+            log.warn(f"{engine_label(name)} 翻译失败，交由其他引擎/原文：{exc}")
             row = results.setdefault(name, [None] * n_lines)
             scores.setdefault(name, [None] * n_lines)
             secs.setdefault(name, [None] * n_lines)
@@ -346,7 +349,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             timing[name] = time.time() - _t_engine
 
     if not results:
-        raise SystemExit("[错误] 所有翻译引擎都不可用")
+        raise SystemExit("所有翻译引擎都不可用")
 
     names = list(results)
 
@@ -367,7 +370,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
         if flat:
             for (name, i), score in zip(where, flat, strict=False):
                 scores[name][i] = score
-            log(f"  [记忆] 补评分 {len(flat)} 条")
+            log.info(f"补评分 {len(flat)} 条")
 
     # ── 最差 P<x> 行再复译一次（快速模式的第二路随机）──────────────────────────
     polish = (ctx.get("polish") or {})
@@ -388,18 +391,18 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
             label = engine_label(pname)
             detail = (f"最低 P{pct:g} 的 {plan['worst']} 行（阈值 {plan['threshold']:.2f}）"
                       if plan["worst"] else "0 行（本集还没有分数）")
-            log(f"  [复译] {label} 处理 {len(targets)} 行 = {detail}"
-                + (f" + 尚未翻出的 {plan['empty']} 行" if plan["empty"] else ""))
+            log.info(f"复译 {label} 处理 {len(targets)} 行 = {detail}"
+                     + (f" + 尚未翻出的 {plan['empty']} 行" if plan["empty"] else ""))
             resolved_p = translate_model(cfg, pname)
             if not resolved_p:
-                log(f"  [{label}] 跳过（还没有模型文件）")
+                log.warn(f"{label} 跳过（还没有模型文件）")
             else:
                 try:
-                    llm_p = adapters.load(pname, cfg, log=log, path=resolved_p, role="翻译",
+                    llm_p = adapters.load(pname, cfg, log=get_logger("翻译"), path=resolved_p, role="翻译",
                                          gpu_layers=engine_layers(cfg, pname),
                                          label=label, prompt=engine_prompt(cfg, pname))
                     if not llm_p.usable:
-                        log(f"  [{label}] 跳过（{llm_p.error or '不可用'}）")
+                        log.warn(f"{label} 跳过（{llm_p.error or '不可用'}）")
                     else:
                         results[pname] = [None] * n_lines
                         misses[pname] = set(targets)
@@ -426,9 +429,9 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
                             pname, llm_p, [own_src[i] for i in bad], src_code, tgt_code,
                             temperature=0.35), llm_p)
                         persist(pname, sorted(fresh[pname]))
-                        log(f"  [复译] {label} 补出 {len(fresh[pname])} 行")
+                        log.info(f"复译 {label} 补出 {len(fresh[pname])} 行")
                 except (Exception, SystemExit) as exc:
-                    log(f"  [复译] {label} 失败，保留其他引擎/原文：{exc}")
+                    log.warn(f"复译 {label} 失败，保留其他引擎/原文：{exc}")
                 finally:
                     llm_local.release_llm("翻译")
 
@@ -473,7 +476,7 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
 
     if mem is not None and best_rows:
         n = mem.save_best(best_rows)
-        log(f"  [记忆] 更新 best {n} 行")
+        log.info(f"更新 best {n} 行")
 
     scored_all = {n: [s for s in scores[n] if s is not None] for n in names}
     with_text = {n for n in names if any(ok(n, i) for i in range(n_lines))}
@@ -517,5 +520,5 @@ def translate(texts: list[str], ctx: dict, src_flores: str, tgt_flores: str,
     stats["engines"] = detail
     if leftover:
         stats["untranslated"] = leftover
-        log(f"  [提示] {leftover} 句没有合格中文译文，保留原文")
+        log.warn(f"{leftover} 句没有合格中文译文，保留原文")
     return chosen, stats

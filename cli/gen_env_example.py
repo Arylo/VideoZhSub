@@ -17,8 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _args  # noqa: E402  （cli/_args.py）
 
 from videosub.utils import env  # noqa: E402
+from videosub.utils.log import get_logger, run_cli  # noqa: E402
 
 TARGET = ROOT / ".env.example"
+log = get_logger("环境")
 
 
 def main() -> int:
@@ -28,17 +30,17 @@ def main() -> int:
     old = TARGET.read_text(encoding="utf-8") if TARGET.is_file() else ""
     if args.check:
         if old == text:
-            print(f"[ok] {TARGET.name} 与 videosub/utils/env.py 的 SPEC 一致")
+            log.info(f"{TARGET.name} 与 videosub/utils/env.py 的 SPEC 一致")
             return 0
-        print(f"[不一致] {TARGET.name} 和 SPEC 不同，跑 python cli/gen_env_example.py 重新生成")
+        log.error(f"{TARGET.name} 和 SPEC 不同，跑 python cli/gen_env_example.py 重新生成")
         return 1
     if old == text:
-        print(f"[ok] {TARGET.name} 已经是最新的")
+        log.info(f"{TARGET.name} 已经是最新的")
         return 0
     TARGET.write_text(text, encoding="utf-8")
-    print(f"[写入] {TARGET.name}")
+    log.info(f"写入 {TARGET.name}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_cli(main))

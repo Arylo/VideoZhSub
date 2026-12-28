@@ -10,6 +10,7 @@ NLLB 与非翻译角色尚不支持体检。
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import time
@@ -22,14 +23,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _args  # noqa: E402  （cli/_args.py）
 
 from videosub import modelhub  # noqa: E402
-from videosub.modelhub import params  # noqa: E402
-from videosub.modelhub import catalog  # noqa: E402
-from videosub.services import llm as llm_local  # noqa: E402
 from videosub.services import models_db  # noqa: E402
 from videosub.utils.gguf import gguf_meta  # noqa: E402
 from videosub.utils import env  # noqa: E402
+from videosub.utils.log import get_logger, run_cli, silent  # noqa: E402
 from videosub.utils.text import valid_translation  # noqa: E402
 from videosub.utils.util import prepare_hf_env  # noqa: E402
+
+log = get_logger("体检")
+
+
+def _mod(name: str):
+    """按需加载重依赖模块；同时尊重测试对模块级同名属性的替换。"""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    if name == "llm_local":
+        return importlib.import_module("videosub.services.llm")
+    return importlib.import_module(f"videosub.modelhub.{name}")
+
+
+def __getattr__(name: str):
+    if name in ("params", "catalog", "llm_local"):
+        return _mod(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 SAMPLES = [
     "先生、私は気分が悪くて、それで…",
@@ -39,6 +57,7 @@ SAMPLES = [
 
 
 def check(name: str, cfg: dict) -> dict:
+    params, llm_local = _mod("params"), _mod("llm_local")
     label = params.engine_label(name)
     path = env.expand(params.translate_model(cfg, name) or "") or None
     out = {"engine": name, "label": label, "model": os.path.basename(path or ""),
@@ -55,7 +74,7 @@ def check(name: str, cfg: dict) -> dict:
     from videosub.modelhub.adapters.roles import GGUFProtocol
 
     try:
-        llm = llm_local.get_llm(cfg, log=lambda *_: None, path=path, role="翻译",
+        llm = llm_local.get_llm(cfg, log=silent(), path=path, role="翻译",
                                 gpu_layers=params.engine_layers(cfg, name), label=label,
                                 protocol=GGUFProtocol(adapters.get(name).meta,
                                                       params.engine_prompt(cfg, name)))
@@ -86,29 +105,30 @@ def check(name: str, cfg: dict) -> dict:
 
 def main() -> int:
     args = _args.parser_for(__file__).parse_args()
+    params, catalog = _mod("params"), _mod("catalog")
     models_db.sync()
     candidates = models_db.check_engines()
     names = ([params.engine_name(x) for x in args.engines.split(",") if x.strip()]
              if args.engines else candidates)
-    print("仅支持 GGUF 翻译体检；NLLB 与非翻译角色暂不支持，未体检状态保持不变。")
+    log.info("仅支持 GGUF 翻译体检；NLLB 与非翻译角色暂不支持，未体检状态保持不变。")
     for name in names:
         if not catalog.can_translate(name):
-            print(f"[错误] {name}: 不是支持的翻译模型", file=sys.stderr)
+            log.error(f"{name}: 不是支持的翻译模型")
             return 1
         if name not in candidates:
-            print(f"[错误] {name}: 已禁用，须先恢复 pending 后再体检", file=sys.stderr)
+            log.error(f"{name}: 已禁用，须先恢复 pending 后再体检")
             return 1
     skipped = [n for n in names if not catalog.is_llm(n)]
     if skipped:
-        print("  跳过不支持的翻译模型: " + ", ".join(skipped))
+        log.warn("跳过不支持的翻译模型: " + ", ".join(skipped))
     names = [n for n in names if n not in skipped]
     if not names:
-        print("没有可体检的 GGUF 翻译模型。")
+        log.error("没有可体检的 GGUF 翻译模型。")
         return 1
 
     good = []
     for name in names:
-        print(f"… 测 {params.engine_label(name)} ({name})", flush=True)
+        log.info(f"测 {params.engine_label(name)} ({name})")
         try:
             snapshot = next(r for r in models_db.rows() if r["name"] == name)
             expected_updated_at = snapshot["updated_at"]
@@ -118,7 +138,7 @@ def main() -> int:
             if snapshot["status"] == "disabled":
                 raise ValueError("模型已禁用，须先恢复 pending 后再体检")
         except (Exception, SystemExit) as exc:
-            print(f"[错误] {name}: 无法取得体检前状态快照: {exc}", file=sys.stderr)
+            log.error(f"{name}: 无法取得体检前状态快照: {exc}")
             return 1
         expected_path = None
         try:
@@ -136,22 +156,22 @@ def main() -> int:
                                    expected_updated_at=expected_updated_at,
                                    expected_bytes=expected_bytes)
         except (Exception, SystemExit) as exc:
-            print(f"[错误] {name}: {row['why'] or row['status']}；状态写入失败: {exc}",
-                  file=sys.stderr)
+            log.error(f"{name}: {row['why'] or row['status']}；状态写入失败: {exc}")
             return 1
-        mark = "OK  " if row["ok"] else "FAIL"
-        print(f"  [{mark}] {row['label']:26} {row['arch']:14} "
-              f"load {row['load_s']:5.1f}s  {row['sec_per_line']:5.1f}s/行 "
-              f"{row['why'] and '| ' + row['why'] or ''}", flush=True)
+        mark = "通过" if row["ok"] else "失败"
+        detail = (f"{mark} {row['label']:26} {row['arch']:14} "
+                  f"load {row['load_s']:5.1f}s  {row['sec_per_line']:5.1f}s/行 "
+                  f"{row['why'] and '| ' + row['why'] or ''}")
+        (log.info if row["ok"] else log.error)(detail)
         if not row["ok"]:
-            print(f"[错误] {name}: {row['why']}", file=sys.stderr)
+            log.error(f"{name}: {row['why']}")
             return 1
         good.append(name)
-        print(f"         {row['sample'][:90]}", flush=True)
+        log.info(f"样例: {row['sample'][:90]}")
 
-    print("\n体检通过:", ", ".join(good))
+    log.info("体检通过: " + ", ".join(good))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run_cli(main))

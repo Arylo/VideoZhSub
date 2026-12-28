@@ -12,7 +12,9 @@ import time
 
 from ..services.memory import valid_score
 from ..utils.text import valid_translation
-from ..utils.util import log
+from ..utils.log import get_logger
+
+log = get_logger("记忆")
 
 
 def recompute(mem, line_ids) -> int:
@@ -48,7 +50,7 @@ def recompute(mem, line_ids) -> int:
                 changed += mem.write_best(lid, candidate, now)
         return changed
     except sqlite3.Error as exc:
-        log(f"  [记忆] 重算本地 best 失败，保持原样: {exc}")
+        log.warn(f"重算本地 best 失败，保持原样: {exc}")
         return 0
 
 
@@ -60,5 +62,5 @@ def repair_local(mem) -> int:
     reset, lines = mem.reset_invalid_scores()
     changed = recompute(mem, set(removed) | set(lines))
     if removed or reset or changed:
-        log(f"  [记忆] 清理无效译文涉及 {len(removed)} 行、无效评分 {reset} 条，重算 best {changed} 行")
+        log.info(f"清理无效译文涉及 {len(removed)} 行、无效评分 {reset} 条，重算 best {changed} 行")
     return changed
