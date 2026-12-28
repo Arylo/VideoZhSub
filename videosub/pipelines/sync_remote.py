@@ -17,7 +17,9 @@ from filelock import FileLock
 from .push_remote_reject import RejectRun
 from ..services import remote
 from ..services.memory import Memory
-from ..utils.util import log
+from ..utils.log import get_logger
+
+log = get_logger("同步")
 
 _HELD = threading.local()
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
@@ -86,7 +88,7 @@ def quota_notice_once(mem: Memory | None) -> None:
         if not mem.quota_exceeded or mem.quota_notice_shown:
             return
         mem.quota_notice_shown = True
-        log(quota_notice())
+        log.warn(quota_notice())
 
 
 def _mark_stopped(mem: Memory, exc: Exception) -> None:
@@ -122,13 +124,13 @@ def _sync_guard(mem: Memory):
 def _log_stop(mem: Memory, what: str, exc: Exception) -> None:
     """入口外层唯一动作：记短日志并幂等兜底提示；不重设停手状态。"""
     if isinstance(exc, remote.QuotaExceededError):
-        log(f"[同步] {what}：{exc}；本轮不再推送")
+        log.warn(f"{what}：{exc}；本轮不再推送")
     elif isinstance(exc, _SyncLockError):
         after = ("后续同步步骤仍会尝试" if mem.transport_ok and not mem.push_failed
                  else "本轮不再推送")
-        log(f"[同步] {what}未完成，同步锁不可用（{exc}）；{after}")
+        log.warn(f"{what}未完成，同步锁不可用（{exc}）；{after}")
     else:
-        log(f"[同步] {what}失败，本轮不再推送：{type(exc).__name__}: {exc}")
+        log.error(f"{what}失败，本轮不再推送：{type(exc).__name__}: {exc}")
     quota_notice_once(mem)
 
 
@@ -259,15 +261,15 @@ def _push_pending(mem: Memory, table: str, model_id: str | None,
                     if table == "line":
                         mem.sync_deferred.add(("line", item["id"]))
                         rejects.record_line(row, item["reason"])
-                        log(f"[同步] line 行 {item['id']} 被拒绝：{item['reason']}（拉 best 后复核清理，本轮不再推）")
+                        log.info(f"line 行 {item['id']} 被拒绝：{item['reason']}（拉 best 后复核清理，本轮不再推）")
                         continue
                     key = (str(model_id), item["id"])
                     mem.sync_deferred.add(key)
                     rejects.record_tr(str(model_id), row, item["reason"])
                     if item["reason"] == "invalid_score":
-                        log(f"[同步] tr:{model_id} 行 {item['id']} 被拒绝：invalid_score（拉 best 后补分，下轮再推）")
+                        log.info(f"tr:{model_id} 行 {item['id']} 被拒绝：invalid_score（拉 best 后补分，下轮再推）")
                     else:
-                        log(f"[同步] tr:{model_id} 行 {item['id']} 被拒绝：invalid_translation（拉 best 后清理，不补分，本轮不再推）")
+                        log.info(f"tr:{model_id} 行 {item['id']} 被拒绝：invalid_translation（拉 best 后清理，不补分，本轮不再推）")
             written += int(handled["written"])
             if not full_page:
                 return written
@@ -335,7 +337,7 @@ def _repair(mem: Memory) -> int:
                     break
                 rev = after
             if not found:
-                log(f"[同步] {source} 的冲突行 {row_id} 还没找到当前胜出版本，本行保持待推")
+                log.info(f"{source} 的冲突行 {row_id} 还没找到当前胜出版本，本行保持待推")
     return repaired
 
 

@@ -44,7 +44,7 @@ def _module(slug: str):
 def adapter_class(name: str) -> type[Adapter]:
     key = catalog.canonical(name)
     if key is None:
-        raise SystemExit(f"[错误] adapters/*.json 里没有这个模型: {name}")
+        raise SystemExit(f"adapters/*.json 里没有这个模型: {name}")
     slug = catalog.slug(key) or ""
     try:
         return _module(slug).Adapter
@@ -57,7 +57,7 @@ def adapter_class(name: str) -> type[Adapter]:
 def get(name: str) -> Adapter:
     key = catalog.canonical(name)
     if key is None:
-        raise SystemExit(f"[错误] adapters/*.json 里没有这个模型: {name}")
+        raise SystemExit(f"adapters/*.json 里没有这个模型: {name}")
     return adapter_class(key)(key)
 
 

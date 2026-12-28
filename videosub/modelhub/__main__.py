@@ -3,21 +3,37 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
-import sys
-
-from videosub.services import models_db
 
 from .. import modelhub
-from . import adapters, catalog, fetch, resolve
+from ..utils.log import get_logger, run_cli
+
+
+def _mod(name: str):
+    """取依赖模块；同时尊重测试对模块级同名属性的替换。"""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    if name == "models_db":
+        return importlib.import_module("videosub.services.models_db")
+    return importlib.import_module(f"{__package__}.{name}")
+
+
+def __getattr__(name: str):
+    if name in ("adapters", "catalog", "fetch", "resolve", "models_db"):
+        return _mod(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def cmd_list(args) -> int:
+    catalog, resolve = _mod("catalog"), _mod("resolve")
+    log = get_logger("模型")
     rows = []
     for name in (args.engines or list(catalog.MODELS)):
         key = catalog.canonical(name)
         if key is None:
-            print(f"  未知模型: {name}", file=sys.stderr)
+            log.warn(f"未知模型: {name}")
             continue
         meta = catalog.MODELS[key]
         path = resolve.resolve(key)
@@ -32,25 +48,27 @@ def cmd_list(args) -> int:
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
-    print(f"{'eng':16} {'role':9} {'状态':5} {'文件 / 路径'}")
+    log.info(f"{'eng':16} {'role':9} {'状态':5} {'文件 / 路径'}")
     for r in rows:
         state = "OK" if r["path"] else ("禁用" if r["status"] != "ok" else "缺失")
-        print(f"{r['engine']:16} {r['role']:9} {state:5} {r['path'] or r['file']}")
+        log.info(f"{r['engine']:16} {r['role']:9} {state:5} {r['path'] or r['file']}")
     return 0
 
 
 def cmd_resolve(args) -> int:
+    catalog, resolve = _mod("catalog"), _mod("resolve")
+    log = get_logger("模型")
     for name in args.engines or ["asr", "aligner", "vad", "gemma3_4b"]:
         key = catalog.canonical(name)
         if key is None:
-            print(f"{name}: catalog 里没有", file=sys.stderr)
+            log.error(f"{name}: catalog 里没有")
             return 2
         path = resolve.resolve(key)
         if not path:
-            print(f"{key}: 缺失（期望 {catalog.MODELS[key]['files'][0]}，"
-                  f"放在 {resolve.models_dir()}）", file=sys.stderr)
+            log.error(f"{key}: 缺失（期望 {catalog.MODELS[key]['files'][0]}，"
+                      f"放在 {resolve.models_dir()}）")
             return 1
-        print(f"{key}: {path}")
+        log.info(f"{key}: {path}")
     return 0
 
 
@@ -58,6 +76,8 @@ def cmd_verify(args) -> int:
     """自检：adapters/*.json ↔ 同名 .py ↔ 磁盘 三方是否一致。"""
     import fnmatch
 
+    adapters, catalog, resolve = _mod("adapters"), _mod("catalog"), _mod("resolve")
+    log = get_logger("模型")
     problems = []
     for name, meta in catalog.MODELS.items():
         fname = meta["files"][0]
@@ -92,78 +112,95 @@ def cmd_verify(args) -> int:
             for n in catalog.MODELS
             if catalog.MODELS[n].get("status", "ok") == "ok" and resolve.resolve(n) is None]
 
-    print(f"模型定义   : {len(catalog.MODELS)} 个 adapters/*.json（启用 {len(catalog.enabled())}，"
-          f"禁用 {len(catalog.MODELS) - len(catalog.enabled())}）")
-    print("角色       : " + " / ".join(f"{r}×{len(v)}" for r, v in sorted(catalog.roles().items())))
-    print(f"适配器     : {len(catalog.MODELS) - len(adapters.missing_files())} 个 .py"
-          f"（文件名 = label 转 slug，与 .json 同名）")
-    print(f"模型目录: {root}")
+    log.info(f"模型定义   : {len(catalog.MODELS)} 个 adapters/*.json（启用 {len(catalog.enabled())}，"
+             f"禁用 {len(catalog.MODELS) - len(catalog.enabled())}）")
+    log.info("角色       : " + " / ".join(f"{r}×{len(v)}" for r, v in sorted(catalog.roles().items())))
+    log.info(f"适配器     : {len(catalog.MODELS) - len(adapters.missing_files())} 个 .py"
+             f"（文件名 = label 转 slug，与 .json 同名）")
+    log.info(f"模型目录: {root}")
     if problems:
-        print("\n[配置问题]")
+        log.warn(f"配置问题（{len(problems)} 项）：")
         for p in problems:
-            print("  -", p)
+            log.warn(p)
     if gone:
-        print("\n[缺失]")
+        log.warn(f"缺失（{len(gone)} 项）：")
         for g in gone:
-            print("  -", g)
+            log.warn(g)
     if orphans:
-        print("\n[孤儿文件（catalog 不认识，可能是旧版或手动放的）]")
+        log.warn(f"孤儿文件（catalog 不认识，可能是旧版或手动放的，{len(orphans)} 项）：")
         for o in orphans:
-            print("  -", o)
-    print("\n角色覆盖   :")
+            log.warn(o)
+    log.info("角色覆盖：")
     states = modelhub.role_status()
     for role, label in modelhub.REQUIRED_ROLES:
         got = states[role]
-        print(f"  {label:6}({role:9}) "
-              + (" + ".join(got) if got else "✗ 一个都没有"))
+        if got:
+            log.info(f"{label:6}({role:9}) " + " + ".join(got))
+        else:
+            log.warn(f"{label:6}({role:9}) 一个都没有")
     gone_roles = [label for role, label in modelhub.REQUIRED_ROLES if not states[role]]
     ok = not problems and not gone and not gone_roles
-    print("\n" + ("OK：catalog 自洽且启用的模型都在" if ok else "有需要处理的项目（见上）"))
+    if ok:
+        log.info("OK：catalog 自洽且启用的模型都在")
+    else:
+        log.error("有需要处理的项目（见上）")
     return 0 if ok else 1
 
 
 def cmd_db_sync(args) -> int:
-    stats = models_db.sync(log=print)
-    return 0 if stats["missing"] == 0 else 1
+    models_db = _mod("models_db")
+    log = get_logger("模型")
+    stats = models_db.sync(log=log)
+    if stats["missing"]:
+        log.error(f"模型表同步完成，但缺少 {stats['missing']} 个模型文件；"
+                  "运行 python -m videosub.modelhub list --missing 查看")
+        return 1
+    return 0
 
 
 def cmd_db_list(args) -> int:
+    models_db = _mod("models_db")
+    log = get_logger("模型")
     rows = models_db.missing() if getattr(args, "missing", False) else models_db.rows()
     role = getattr(args, "role", "")
     if role:
         rows = [r for r in rows if role in (r["role"] or "")]
     if not rows:
         empty = not models_db.rows()
-        print("(库里没有记录，先跑 python -m videosub.modelhub db sync)" if empty
-              else "(没有符合条件的记录)")
-        return 1 if empty else 0
-    print(f"{'name':16} {'role':20} {'状态':6} {'model id':10} {'大小GB':>8}  路径")
+        log.info("库里没有记录，先跑 python -m videosub.modelhub db sync" if empty
+                 else "没有符合条件的记录")
+        if empty:
+            log.error("模型表为空，没有可列出的记录；请先运行 python -m videosub.modelhub db sync")
+            return 1
+        return 0
+    log.info(f"{'name':16} {'role':20} {'状态':6} {'model id':10} {'大小GB':>8}  路径")
     for r in rows:
         state = {"ok": "OK", "pending": "待体检", "error": "体检失败",
                  "disabled": "禁用", "missing": "缺失"}.get(r["status"], r["status"])
         gb = f"{r['bytes'] / 1e9:8.2f}" if r["bytes"] else "       -"
-        print(f"{r['name']:16} {r['role']:20} {state:6} {(r['id'] or '-')[:8]:10} {gb}  "
-              f"{r['path'] or '-'}")
-    print()
-    print(f"共 {len(rows)} 条；库: {models_db.db_path()}")
+        log.info(f"{r['name']:16} {r['role']:20} {state:6} {(r['id'] or '-')[:8]:10} {gb}  "
+                 f"{r['path'] or '-'}")
+    log.info(f"共 {len(rows)} 条；库: {models_db.db_path()}")
     return 0
 
 
 def cmd_db_fast(args) -> int:
+    models_db = _mod("models_db")
+    log = get_logger("模型")
     if args.set:
         final = models_db.set_fast(args.set)
-        print("快速模式固定主力:", " + ".join(final) or "(空)")
+        log.info("快速模式固定主力: " + (" + ".join(final) or "(空)"))
         return 0
     picked = models_db.fast_engines()
-    print(f"模型表: {models_db.db_path()}")
-    print("快速模式固定主力（is_fast=1 且 role 含 translate）:",
-          " + ".join(picked) or "(未设置)")
-    print()
-    print("可选：python -m videosub.modelhub db fast --set hy_mt galtransl")
+    log.info(f"模型表: {models_db.db_path()}")
+    log.info("快速模式固定主力（is_fast=1 且 role 含 translate）: "
+             + (" + ".join(picked) or "(未设置)"))
+    log.info("可选：python -m videosub.modelhub db fast --set hy_mt galtransl")
     return 0
 
 
 def cmd_fetch(args) -> int:
+    catalog, fetch = _mod("catalog"), _mod("fetch")
     names = list(args.engines)
     if args.all or not names:
         names = catalog.translate_engines()
@@ -223,4 +260,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run_cli(main))

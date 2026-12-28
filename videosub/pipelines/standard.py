@@ -13,9 +13,11 @@ import argparse
 
 from videosub.modelhub.params import engine_label, engine_name
 from videosub.services import models_db
-from videosub.utils.util import log
+from videosub.utils.log import get_logger
 
 from . import steps
+
+log = get_logger("翻译")
 
 
 def plan(cfg: dict, opts: argparse.Namespace) -> tuple[list[str], dict | None]:
@@ -24,8 +26,8 @@ def plan(cfg: dict, opts: argparse.Namespace) -> tuple[list[str], dict | None]:
         return list(cfg.get("translate", {}).get("engines") or []), _cli_polish(opts)
     engines = [engine_name(e) for e in models_db.translate_engines()]
     if not engines:
-        raise SystemExit("[错误] 模型表里没有可用的翻译模型（先跑 python -m videosub.modelhub db sync）")
-    log("翻译引擎: " + " + ".join(engine_label(e) for e in engines))
+        raise SystemExit("模型表里没有可用的翻译模型（先跑 python -m videosub.modelhub db sync）")
+    log.info("翻译引擎: " + " + ".join(engine_label(e) for e in engines))
     return engines, _cli_polish(opts)
 
 

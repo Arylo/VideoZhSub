@@ -46,15 +46,16 @@ from videosub.utils.text import (
 )
 from videosub.services.work_lock import acquire as _acquire_work_lock
 from videosub.services.work_lock import release as _release_work_lock
+from videosub.utils.log import get_logger
 from videosub.utils.util import (
     fmt_dur,
-    hr,
-    log,
     output_mode,
 )
 
 from .asr import run as transcribe
 from .clean import run_cleanups
+
+log = get_logger("视频")
 
 
 class VideoRun:
@@ -94,17 +95,17 @@ class VideoRun:
 def prepare(run: VideoRun) -> bool:
     """探测 + 找现成字幕 + 建 work 目录/加锁 + 判断缓存能不能用。False = 跳过这个视频。"""
     src, cfg = run.src, run.cfg
-    hr(f"■ {src.name}")
+    log.info(src.name)
     run.out_srt, run.out_video = output_paths(src, cfg)
 
     info = probe(run.ctx["ffprobe"], src)
     run.info = info
-    log(f"  时长 {fmt_dur(info['duration'])}  {info['width']}x{info['height']}  "
-        f"视频={info['video_codec']} 音频={info['audio_codec'] or '无'}")
+    log.info(f"时长 {fmt_dur(info['duration'])}  {info['width']}x{info['height']}  "
+             f"视频={info['video_codec']} 音频={info['audio_codec'] or '无'}")
     found = find_source_subtitle(src, cfg)
     run.found = found
     if not info["has_audio"] and found is None:
-        log("  [跳过] 没有音轨，也没找到现成字幕。")
+        log.warn("跳过：没有音轨，也没找到现成字幕。")
         return False
 
     work = work_dir_for(src, cfg)
@@ -119,8 +120,8 @@ def prepare(run: VideoRun) -> bool:
                 holder = f"，PID {raw}"
         except OSError:
             pass
-        log(f"  [跳过] 另一个进程{holder}正在处理这个视频（{work.name}）；"
-            f"确认没在跑就删掉 {work / '.run.lock'}")
+        log.warn(f"跳过：另一个进程{holder}正在处理这个视频（{work.name}）；"
+                 f"确认没在跑就删掉 {work / '.run.lock'}")
         return False
 
     run.fp = translate_fingerprint(cfg)
@@ -133,13 +134,13 @@ def prepare(run: VideoRun) -> bool:
             old_payload = None
         if old_payload and old_payload.get("fp") == run.fp \
                 and old_payload.get("clean_fp") == run.clean_fp:
-            log("  复用上次的识别/翻译结果")
+            log.info("复用上次的识别/翻译结果")
             run.payload = old_payload
         elif old_payload and old_payload.get("segments"):
             run.reuse_clean = old_payload.get("clean_fp") == run.clean_fp
-            log("  引擎/模型有变化：用缓存的识别结果重新"
-                + ("翻译（清洗结果照旧）" if run.reuse_clean else "清洗+翻译")
-                + "，不重跑 ASR")
+            log.info("引擎/模型有变化：用缓存的识别结果重新"
+                     + ("翻译（清洗结果照旧）" if run.reuse_clean else "清洗+翻译")
+                     + "，不重跑 ASR")
             run.cached_payload = old_payload
     return True
 
@@ -148,6 +149,7 @@ def load_segments(run: VideoRun) -> bool:
     """拿到带时间轴的分段：清洗标记命中 / 缓存 / 现成字幕 / 抽音频 + ASR。False = 跳过。"""
     src, cfg = run.src, run.cfg
     info = run.info
+    asr_log = get_logger("识别")
     _t = time.time()
     assert run.work is not None, "prepare() 没设 work"
     if run.payload is None:
@@ -156,8 +158,8 @@ def load_segments(run: VideoRun) -> bool:
         marked = find_clean_marked_srt(src)
         if marked and marked[1] == run.clean_fp:
             run.reuse_clean = True
-            log(f"  [1/3] 已有原语言字幕且清洗指纹一致（{marked[1]}）："
-                f"跳过识别与清洗，直接翻译")
+            asr_log.info(f"1/3 已有原语言字幕且清洗指纹一致（{marked[1]}）："
+                         f"无需识别与清洗，直接翻译")
             segments = merge_duplicate_segments(read_subtitle(marked[0]))
             detected = (guess_language(" ".join(x["text"] for x in segments)) or "ja").lower()
             asr = {"language": detected, "segments": segments, "info": {}}
@@ -167,23 +169,23 @@ def load_segments(run: VideoRun) -> bool:
             asr = {"language": detected, "segments": segments, "info": {}}
         elif run.found is not None:
             # 已经有原文（日文）字幕：不必再从声音里译一遍，也更准
-            log(f"  [1/3] 发现现成原语言字幕: {run.found[0].name}，跳过识别与校对")
+            asr_log.info(f"1/3 发现现成原语言字幕: {run.found[0].name}，无需识别与校对")
             segments = merge_duplicate_segments(read_subtitle(run.found[0]))
             detected = (run.found[1]
                         or guess_language(" ".join(s["text"] for s in segments))).lower()
             if not segments:
-                log("  [跳过] 字幕文件是空的。")
+                asr_log.warn("跳过：字幕文件是空的。")
                 return False
-            log(f"  读入 {len(segments)} 行，语种判定: {detected or '未知'}")
+            asr_log.info(f"读入 {len(segments)} 行，语种判定: {detected or '未知'}")
             asr = {"language": detected, "segments": segments, "info": {}}
         else:
             if not run.ctx.get("asr_model"):
                 # 到这一步才真的需要模型；有现成原语言字幕的视频根本走不到这里
                 run.ctx["asr_model"] = modelhub.need("asr", "ASR 模型")
-            log("  [1/3] 抽音频…")
+            asr_log.info("1/3 抽音频…")
             extract_audio(run.ctx["ffmpeg"], src, wav)
 
-            log("  [2/3] 语音识别 (Qwen3-ASR / CrispASR)…")
+            asr_log.info("2/3 语音识别 (Qwen3-ASR / CrispASR)…")
             try:
                 asr = transcribe(run.ctx["asr_model"], wav, cfg, info["duration"])
             finally:
@@ -193,14 +195,14 @@ def load_segments(run: VideoRun) -> bool:
                         if wav.is_file():
                             size = wav.stat().st_size
                             wav.unlink()
-                            log(f"  [清理] 已删除临时音频 {wav.name} "
-                                f"({size / 1024 / 1024:.0f} MB)")
+                            asr_log.info(f"已删除临时音频 {wav.name} "
+                                         f"({size / 1024 / 1024:.0f} MB)")
                     except OSError as exc:
-                        log(f"  [清理] 删不掉 {wav.name}: {exc}")
+                        asr_log.warn(f"删不掉 {wav.name}: {exc}")
             segments = merge_duplicate_segments(asr["segments"])
             detected = (asr["language"] or "").lower()
         if not segments:
-            log("  [跳过] 没识别出任何语音。")
+            asr_log.warn("跳过：没识别出任何语音。")
             return False
         run.segments = segments
         run.detected = detected
@@ -215,9 +217,10 @@ def load_segments(run: VideoRun) -> bool:
 def clean(run: VideoRun) -> bool:
     """多模型清洗（可跳过）+ 丢掉纯噪音行。False = 清洗后没内容。"""
     cfg = run.cfg
+    clean_log = get_logger("清洗")
     _t = time.time()
     if run.reuse_clean and run.payload is None:
-        log("  [清洗] 跳过（清洗模型/策略没变，沿用已有融合结果）")
+        clean_log.info("清洗模型/策略没变，沿用已有融合结果")
         run.clean_variants = {}
         run.clean_reports = (run.cached_payload or {}).get("clean") or {}
     elif run.payload is None:
@@ -229,13 +232,13 @@ def clean(run: VideoRun) -> bool:
         keep_idx = [i for i, seg in enumerate(run.segments)
                     if not text_mod.is_noise_line(seg.get("text") or "")]
         if len(keep_idx) != len(run.segments):
-            log(f"  [清洗] 再丢 {len(run.segments) - len(keep_idx)} 行纯噪音")
+            clean_log.info(f"再丢 {len(run.segments) - len(keep_idx)} 行纯噪音")
             run.segments = [run.segments[i] for i in keep_idx]
             run.clean_variants = {k: ([v[i] for i in keep_idx] if v else None)
                                   for k, v in run.clean_variants.items()}
     run.phase["clean"] = time.time() - _t
     if run.payload is None and not run.segments:
-        log("  [跳过] 清洗后没有有效字幕。")
+        clean_log.warn("跳过：清洗后没有有效字幕。")
         return False
     return True
 
@@ -270,6 +273,8 @@ def tidy_output(segments: list[dict], *, translated: bool, src_is_zh: bool,
 def translate(run: VideoRun) -> bool:
     """落原文 srt → 多引擎翻译 → 简繁/标点整理 → 写缓存。"""
     cfg, opts = run.cfg, run.opts
+    tr_log = get_logger("翻译")
+    pick_log = get_logger("择优")
     info = run.info
     if run.payload is not None:
         run.segments = drop_noise_segments(run.payload["segments"])
@@ -298,11 +303,11 @@ def translate(run: VideoRun) -> bool:
     skip_translate = (bool(opts.no_translate) or not tcfg.get("enabled", True)
                       or src_flores == want or src_is_zh)
     if skip_translate:
-        log(f"  语言 {detected} 无需翻译（或已关闭翻译），直接做字幕。")
+        tr_log.info(f"语言 {detected} 无需翻译（或已关闭翻译），直接做字幕。")
         for seg in run.segments:
             seg["zh"] = seg["text"]
     else:
-        log(f"  [3/3] 翻译成中文：{' + '.join(engine_label(e) for e in engines)}（本地模型）…")
+        tr_log.info(f"3/3 翻译成中文：{' + '.join(engine_label(e) for e in engines)}（本地模型）…")
         texts_in = [s["text"] for s in run.segments]
         _t_tr = time.time()
         from videosub import pipelines as _pipelines
@@ -316,10 +321,10 @@ def translate(run: VideoRun) -> bool:
             wins = "、".join(f"{k}:{v}" for k, v in stats.get("wins", {}).items())
             mean = stats.get("mean")
             if mean:
-                log("  [择优] 选中句数 " + wins
-                    + "；CometKiwi 均分 " + "、".join(f"{k}={v:.3f}" for k, v in mean.items()))
+                pick_log.info("选中句数 " + wins
+                              + "；CometKiwi 均分 " + "、".join(f"{k}={v:.3f}" for k, v in mean.items()))
             else:
-                log("  [择优] " + (stats.get("engine") or "") + "  选中句数 " + wins)
+                pick_log.info((stats.get("engine") or "") + "  选中句数 " + wins)
             run.payload_stats = stats
 
     tidy_output(run.segments, translated=not skip_translate, src_is_zh=src_is_zh,
@@ -345,6 +350,8 @@ def write_outputs(run: VideoRun) -> bool:
     from .report import print_report
 
     cfg, opts = run.cfg, run.opts
+    sub_log = get_logger("字幕")
+    burn_log = get_logger("烧字幕")
     info = run.info
     # prepare()/translate() 一定已经设过这几个；断言只为让类型收窄
     assert run.payload is not None and run.work is not None
@@ -367,7 +374,7 @@ def write_outputs(run: VideoRun) -> bool:
         state = write_srt(cues, run.out_srt, geo, True, only_if_changed=True)
         note = {"same": "（内容与旧文件一致，未改动）",
                 "updated": "（已用新结果覆盖旧字幕）"}.get(state, "")
-        log(f"  ✔ 字幕: {run.out_srt}{note}")
+        sub_log.info(f"字幕: {run.out_srt}{note}")
 
     report = run.payload.get("select_stats") or {}
     segs = run.payload.get("segments") or []
@@ -382,7 +389,7 @@ def write_outputs(run: VideoRun) -> bool:
         return True
 
     if run.out_video.is_file():
-        log(f"  [烧字幕] 成片已存在，跳过重烧: {run.out_video.name}")
+        burn_log.info(f"成片已存在，无需重烧: {run.out_video.name}")
         _release_work_lock(run.work)
         print_report(run.src, report, len(segs), len(cues),
                      run.payload.get("clean"), run.payload.get("phases"), segs)
@@ -390,9 +397,9 @@ def write_outputs(run: VideoRun) -> bool:
 
     ass_path = run.work / "sub.ass"
     write_ass(cues, ass_path, cfg, geo, ass_w, ass_h)
-    log(f"  [烧字幕] {cues[0]['text'][:24]}…  共 {len(cues)} 条")
+    burn_log.info(f"{cues[0]['text'][:24]}…  共 {len(cues)} 条")
     burn(run.ctx["ffmpeg"], run.src, str(ass_path), run.out_video, info, cfg)
-    log(f"  ✔ 成片: {run.out_video}  ({run.out_video.stat().st_size / 1024 / 1024:.1f} MB)")
+    burn_log.info(f"成片: {run.out_video}  ({run.out_video.stat().st_size / 1024 / 1024:.1f} MB)")
     print_report(run.src, report, len(segs), len(cues),
                  run.payload.get("clean"), run.payload.get("phases"), segs)
 

@@ -97,7 +97,7 @@ class Adapter(AlignAdapter):
 
         path = self.resolve()
         if path is None:
-            raise SystemExit(f"[错误] 找不到 {self.label}（{self.meta['files'][0]}）")
+            raise SystemExit(f"找不到 {self.label}（{self.meta['files'][0]}）")
 
         threads = n_threads(cfg)
         max_seconds = chunk_seconds(cfg)

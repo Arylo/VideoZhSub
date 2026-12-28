@@ -13,34 +13,39 @@ from unittest import mock
 from videosub.modelhub import __main__ as mhcli
 from videosub.modelhub import catalog, download, fetch
 from videosub.modelhub.adapters import roles
+from videosub.tests.log_capture import Streams
 from videosub.utils import env
+from videosub.utils.log import get_logger
 
 
 class FetchSelectionTests(unittest.TestCase):
     def test_empty_names_do_not_fall_back_to_translate_engines(self):
-        logs = []
-        with mock.patch.object(fetch, "fetch_one") as one:
-            bad = fetch.fetch([], log=logs.append)
+        logger = get_logger("下载")
+        with mock.patch.object(fetch, "fetch_one") as one, Streams() as streams:
+            bad = fetch.fetch([], log=logger)
         self.assertEqual(bad, 0)
         one.assert_not_called()
-        self.assertEqual(logs, ["ALL DONE  (失败 0 个)"])
+        self.assertEqual(streams.out, [("下载", "下载完成：失败 0 个")])
+        self.assertEqual(streams.err, [])
 
     def test_existing_model_is_skipped_without_force(self):
-        logs = []
+        logger = get_logger("下载")
         adapter = mock.Mock()
         target = Path("/models/vad.bin")
         with (
             mock.patch.object(fetch.resolve, "target_path", return_value=target),
             mock.patch.object(fetch.resolve, "resolve", return_value=target),
             mock.patch.object(fetch.adapters, "get", return_value=adapter),
+            Streams() as streams,
         ):
-            ok = fetch.fetch_one("vad", log=logs.append)
+            ok = fetch.fetch_one("vad", log=logger)
         self.assertTrue(ok)
         adapter.fetch.assert_not_called()
-        self.assertTrue(any("[skip]" in line and "已存在" in line for line in logs))
+        self.assertEqual(streams.out, [("下载", f"已存在，跳过：Silero VAD {target}")])
+        self.assertEqual(streams.err, [])
 
     def test_force_reaches_adapter_even_when_model_exists(self):
-        logs = []
+        logger = get_logger("下载")
         adapter = mock.Mock()
         adapter.fetch.return_value = True
         target = Path("/models/vad.bin")
@@ -48,23 +53,45 @@ class FetchSelectionTests(unittest.TestCase):
             mock.patch.object(fetch.resolve, "target_path", return_value=target),
             mock.patch.object(fetch.resolve, "resolve", return_value=target),
             mock.patch.object(fetch.adapters, "get", return_value=adapter),
+            Streams() as streams,
         ):
-            ok = fetch.fetch_one("vad", log=logs.append, dry_run=True, force=True)
+            ok = fetch.fetch_one("vad", log=logger, dry_run=True, force=True)
         self.assertTrue(ok)
-        adapter.fetch.assert_called_once_with(log=logs.append, dry_run=True, force=True)
+        adapter.fetch.assert_called_once_with(log=logger, dry_run=True, force=True)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [])
 
     def test_batch_passes_force_and_dry_run_to_each_model(self):
-        logs = []
-
-        def log(message):
-            logs.append(message)
-
-        with mock.patch.object(fetch, "fetch_one", return_value=True) as one:
-            bad = fetch.fetch(["vad", "asr"], log=log, dry_run=True, force=True)
+        logger = get_logger("下载")
+        with mock.patch.object(fetch, "fetch_one", return_value=True) as one, Streams() as streams:
+            bad = fetch.fetch(["vad", "asr"], log=logger, dry_run=True, force=True)
         self.assertEqual(bad, 0)
         self.assertEqual(one.call_args_list, [
-            mock.call("vad", log=log, dry_run=True, force=True),
-            mock.call("asr", log=log, dry_run=True, force=True),
+            mock.call("vad", log=logger, dry_run=True, force=True),
+            mock.call("asr", log=logger, dry_run=True, force=True),
+        ])
+        self.assertEqual(streams.out, [("下载", "下载完成：失败 0 个")])
+        self.assertEqual(streams.err, [])
+
+    def test_batch_reports_each_failure_and_final_count(self):
+        logger = get_logger("下载")
+        with mock.patch.object(fetch, "fetch_one", return_value=False) as one, Streams() as streams:
+            bad = fetch.fetch(["vad", "asr"], log=logger)
+        self.assertEqual(bad, 2)
+        self.assertEqual(one.call_count, 2)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [("错误", "下载结束：失败 2 个")])
+
+    def test_batch_exception_is_reported_per_model_with_final_summary(self):
+        logger = get_logger("下载")
+        with mock.patch.object(fetch, "fetch_one", side_effect=OSError("boom")) as one, Streams() as streams:
+            bad = fetch.fetch(["vad"], log=logger)
+        self.assertEqual(bad, 1)
+        self.assertEqual(one.call_count, 1)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [
+            ("错误", "下载失败：vad：boom"),
+            ("错误", "下载结束：失败 1 个"),
         ])
 
 
@@ -79,28 +106,37 @@ class AdapterFetchForceTests(unittest.TestCase):
         meta = {"label": "Fake", "repo": "org/repo", "files": ["model.gguf"],
                 "kind": "file", "roles": ["translate"], "status": "ok"}
         adapter = self._adapter(roles.ManualAdapter, meta)
-        with mock.patch.object(roles.download, "hf_file", return_value=True) as hf:
-            ok = adapter.fetch(log=print, force=True)
+        logger = get_logger("下载")
+        with mock.patch.object(roles.download, "hf_file", return_value=True) as hf, Streams() as streams:
+            ok = adapter.fetch(log=logger, force=True)
         self.assertTrue(ok)
-        hf.assert_called_once_with(meta, log=print, force=True)
+        hf.assert_called_once_with(meta, log=logger, force=True)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [])
 
     def test_manual_dir_force_is_forwarded_to_snapshot(self):
         meta = {"label": "Fake", "repo": "org/repo", "files": ["folder"],
                 "kind": "dir", "roles": ["score"], "status": "ok"}
         adapter = self._adapter(roles.ManualAdapter, meta)
-        with mock.patch.object(roles.download, "hf_snapshot", return_value=True) as snap:
-            ok = adapter.fetch(log=print, force=True)
+        logger = get_logger("下载")
+        with mock.patch.object(roles.download, "hf_snapshot", return_value=True) as snap, Streams() as streams:
+            ok = adapter.fetch(log=logger, force=True)
         self.assertTrue(ok)
-        snap.assert_called_once_with(meta, log=print, force=True)
+        snap.assert_called_once_with(meta, log=logger, force=True)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [])
 
     def test_gguf_force_is_forwarded_to_download(self):
         meta = {"label": "Fake", "repo": "org/repo", "files": ["model.gguf"],
                 "kind": "file", "roles": ["translate"], "status": "ok"}
         adapter = self._adapter(roles.GGUFAdapter, meta)
-        with mock.patch.object(roles.download, "hf_file", return_value=True) as hf:
-            ok = adapter.fetch(log=print, force=True)
+        logger = get_logger("下载")
+        with mock.patch.object(roles.download, "hf_file", return_value=True) as hf, Streams() as streams:
+            ok = adapter.fetch(log=logger, force=True)
         self.assertTrue(ok)
-        hf.assert_called_once_with(meta, log=print, force=True)
+        hf.assert_called_once_with(meta, log=logger, force=True)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [])
 
     def test_dry_run_with_force_only_prints_plan(self):
         for cls, kind in ((roles.ManualAdapter, "file"), (roles.GGUFAdapter, "dir")):
@@ -108,14 +144,26 @@ class AdapterFetchForceTests(unittest.TestCase):
                 meta = {"label": "Fake", "repo": "org/repo", "files": ["model.bin"],
                         "kind": kind, "roles": ["translate"], "status": "ok"}
                 adapter = self._adapter(cls, meta)
-                logs = []
+                logger = get_logger("下载")
                 with (mock.patch.object(roles.download, "hf_file",
                                         side_effect=AssertionError("dry-run must not download")),
                       mock.patch.object(roles.download, "hf_snapshot",
-                                        side_effect=AssertionError("dry-run must not download"))):
-                    ok = adapter.fetch(log=logs.append, dry_run=True, force=True)
+                                        side_effect=AssertionError("dry-run must not download")),
+                      Streams() as streams):
+                    ok = adapter.fetch(log=logger, dry_run=True, force=True)
                 self.assertTrue(ok)
-                self.assertTrue(any(line.startswith("[plan]") for line in logs))
+                self.assertEqual(streams.out, [("下载", "Fake 下载计划：org/repo/model.bin")])
+                self.assertEqual(streams.err, [])
+
+    def test_manual_adapter_without_source_warns_where_to_place(self):
+        meta = {"label": "Fake", "files": ["m.bin"], "kind": "file",
+                "roles": ["translate"], "status": "ok"}
+        adapter = self._adapter(roles.ManualAdapter, meta)
+        with mock.patch.object(roles.resolve, "models_dir", return_value=Path("/models")), Streams() as streams:
+            ok = adapter.fetch()
+        self.assertFalse(ok)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(streams.err, [("警告", "Fake 需手动放到 /models/m.bin")])
 
 
 class DownloadPrimitiveTests(unittest.TestCase):
@@ -137,12 +185,18 @@ class DownloadPrimitiveTests(unittest.TestCase):
                         "remote": "remote.gguf"}
                 with (mock.patch.object(download.resolve, "models_dir", return_value=root),
                       mock.patch.object(download, "_hub",
-                                        return_value=SimpleNamespace(hf_hub_download=fake_hub))):
-                    ok = download.hf_file(meta, log=lambda _: None, force=force)
+                                        return_value=SimpleNamespace(hf_hub_download=fake_hub)),
+                      Streams() as streams):
+                    ok = download.hf_file(meta, log=get_logger("下载"), force=force)
                 self.assertTrue(ok)
                 self.assertIs(calls[0]["force_download"], force)
                 self.assertEqual((root / "model.gguf").read_bytes(), b"GGUF newer")
                 self.assertFalse((root / ".download").exists())
+                self.assertEqual(streams.out, [
+                    ("下载", "下载 org/repo/remote.gguf"),
+                    ("下载", "下载完成：model.gguf 0.00 GB"),
+                ])
+                self.assertEqual(streams.err, [])
 
     def test_hf_snapshot_passes_force_download(self):
         with tempfile.TemporaryDirectory() as td:
@@ -160,10 +214,16 @@ class DownloadPrimitiveTests(unittest.TestCase):
                     "markers": ["model.safetensors"]}
             with (mock.patch.object(download.resolve, "models_dir", return_value=root),
                   mock.patch.object(download, "_hub",
-                                    return_value=SimpleNamespace(snapshot_download=fake_snapshot))):
-                ok = download.hf_snapshot(meta, log=lambda _: None, force=True)
+                                    return_value=SimpleNamespace(snapshot_download=fake_snapshot)),
+                  Streams() as streams):
+                ok = download.hf_snapshot(meta, log=get_logger("下载"), force=True)
             self.assertTrue(ok)
             self.assertIs(calls[0]["force_download"], True)
+            self.assertEqual(streams.out, [
+                ("下载", f"下载 org/repo -> {root / 'folder'}"),
+                ("下载", "下载完成：folder"),
+            ])
+            self.assertEqual(streams.err, [])
 
     def test_snapshot_without_model_marker_fails_and_preserves_partial_directory(self):
         meta = catalog.meta("cometkiwi")
@@ -174,14 +234,14 @@ class DownloadPrimitiveTests(unittest.TestCase):
                 dest.mkdir(parents=True)
                 (dest / "config.json").write_text("{}")
                 return str(dest)
-            logs = []
             with (mock.patch.object(download.resolve, "models_dir", return_value=root),
                   mock.patch.object(download, "_hub", return_value=SimpleNamespace(
-                      snapshot_download=partial_snapshot))):
-                self.assertFalse(download.hf_snapshot(meta, log=logs.append))
+                      snapshot_download=partial_snapshot)), Streams() as streams):
+                self.assertFalse(download.hf_snapshot(meta, log=get_logger("下载")))
                 self.assertIsNone(download.resolve.resolve("cometkiwi"))
             self.assertEqual((dest / "config.json").read_text(), "{}")
-            self.assertTrue(logs[-1].startswith("[fail]"))
+            self.assertEqual(streams.out, [("下载", f"下载 {meta['repo']} -> {dest}")])
+            self.assertEqual(streams.err, [("错误", f"下载失败：{dest.name}")])
 
     def test_snapshot_nested_and_glob_markers_match_resolver(self):
         for name, marker in (("cometkiwi", "checkpoints/model.ckpt"),
@@ -197,9 +257,14 @@ class DownloadPrimitiveTests(unittest.TestCase):
                     return str(dest)
                 with (mock.patch.object(download.resolve, "models_dir", return_value=root),
                       mock.patch.object(download, "_hub", return_value=SimpleNamespace(
-                          snapshot_download=complete_snapshot))):
-                    self.assertTrue(download.hf_snapshot(meta, log=lambda _: None))
+                          snapshot_download=complete_snapshot)), Streams() as streams):
+                    self.assertTrue(download.hf_snapshot(meta, log=get_logger("下载")))
                     self.assertEqual(download.resolve.resolve(name), dest)
+                self.assertEqual(streams.out, [
+                    ("下载", f"下载 {meta['repo']} -> {dest}"),
+                    ("下载", f"下载完成：{dest.name}"),
+                ])
+                self.assertEqual(streams.err, [])
 
     def test_snapshot_fallback_requires_target_marker_and_keeps_force(self):
         for complete in (False, True):
@@ -218,10 +283,15 @@ class DownloadPrimitiveTests(unittest.TestCase):
                       mock.patch.object(download, "_hub", return_value=SimpleNamespace(
                           snapshot_download=mock.Mock(side_effect=OSError("mirror failed")))),
                       mock.patch.object(download, "_is_mirror", return_value=True),
-                      mock.patch.object(download, "_fallback", side_effect=fallback) as retry):
-                    self.assertEqual(download.hf_snapshot(meta, log=lambda _: None, force=True), complete)
+                      mock.patch.object(download, "_fallback", side_effect=fallback) as retry,
+                      Streams() as streams):
+                    self.assertEqual(download.hf_snapshot(meta, log=get_logger("下载"), force=True), complete)
                     retry.assert_called_once_with("dir", meta["repo"], "", str(dest), force=True)
                 self.assertTrue((dest / "config.json").is_file())
+                self.assertEqual(streams.out, [("下载", f"下载 {meta['repo']} -> {dest}")]
+                                 + ([("下载", f"下载完成：{dest.name}")] if complete else []))
+                self.assertEqual(streams.err, [("警告", "镜像没下来，改从 huggingface.co 重试")]
+                                 + ([] if complete else [("错误", f"下载失败：{dest.name}")]))
 
     def test_fallback_passes_force_to_subprocess(self):
         done = SimpleNamespace(returncode=0, stdout="/tmp/out\n", stderr="")

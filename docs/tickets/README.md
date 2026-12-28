@@ -10,7 +10,7 @@
 | [VZS-2](VZS-2/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-2/plan/PLAN-1.md) | 远端同步请求被 Cloudflare 按客户端签名拦成 403 |
 | [VZS-3](VZS-3/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-1](VZS-3/plan/PLAN-1.md) | 远端同步 5xx 缺少响应体摘要与重试退避 |
 | [VZS-4](VZS-4/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-4/plan/PLAN-3.md) | 推送分页过大触发 D1 单次调用语句上限 |
-| [VZS-14](VZS-14/TICKET.md) | ToDo | v0.2.0 | [PLAN-5](VZS-14/plan/PLAN-5.md) | 统一命令行日志格式 |
+| [VZS-14](VZS-14/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-5](VZS-14/plan/PLAN-5.md) | 统一命令行日志格式 |
 | [VZS-23](VZS-23/TICKET.md) | Ready to Release | v0.2.0 | [PLAN-3](VZS-23/plan/PLAN-3.md) | 工单评论同时记录 Agent 名与模型名 |
 
 ## 未分类

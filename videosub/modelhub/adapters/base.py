@@ -50,7 +50,7 @@ class Adapter:
         """本机真实路径（None = 缺失）。"""
         return resolve.resolve(self.name)
 
-    def fetch(self, log=print, dry_run: bool = False, force: bool = False) -> bool:
+    def fetch(self, log=None, dry_run: bool = False, force: bool = False) -> bool:
         raise NotImplementedError(f"{self.name}: 这个模型不支持自动下载（fetch）")
 
     def load(self, cfg: dict, **kw) -> Any:
@@ -82,5 +82,5 @@ class Adapter:
     def _missing(self, what: str) -> SystemExit:
         """基类接口被直接调用：说明这个模型自己没写适配器文件。"""
         return SystemExit(
-            f"[错误] {self.label} 没有实现 {what}：它的行为应写在 "
+            f"{self.label} 没有实现 {what}：它的行为应写在 "
             f"videosub/modelhub/adapters/{catalog.slug(self.name) or self.name}.py")

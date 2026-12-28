@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..utils import env
-from ..utils.util import log
 from . import catalog, resolve
 
 

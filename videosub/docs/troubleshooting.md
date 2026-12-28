@@ -6,10 +6,12 @@
 
 批量处理时，若前几个视频成功、后续视频在 ASR 阶段立即失败，检查日志是否包含：
 
-```
-[Gemma3/翻译] 本批翻译失败([WinError -529697949] Windows Error 0xe06d7363)
+```text
+18:35:51 [警告] Gemma3 本批翻译失败([WinError -529697949] Windows Error 0xe06d7363)
 .llama_model_load: error loading model: vk::Queue::submit: ErrorOutOfDeviceMemory
 ```
+
+第一行是本程序写的警告（时间和标签以实际输出为准）；第二行是 llama.cpp 的第三方原始输出，不带日志标签。
 
 `0xe06d7363` 就是 MSVC 的 C++ 异常码：llama.cpp 在 Vulkan 显存分配失败时抛出，
 隔着 ctypes 冒到 Python 这边。一个进程里先攒下两路 4B 会话，再开清洗/识别会话，
@@ -21,7 +23,7 @@
 2. 文本模型 `n_ctx` 默认 4096（`services/llm.py: DEFAULT_N_CTX`），4B 起步、不叠会话；
    GPU 层数由 `modelhub/params.py: engine_layers()` 的返回值决定
 3. 模型加载失败 / 生成报错 → 自动关掉换 CPU 重开一次，不会整路空转
-4. 横幅输出兼容 GBK 控制台
+4. 输出字符按控制台编码替换降级（含 GBK 控制台），不会因单个符号崩溃
 
 ## ⚠️ Vulkan coopmat 兼容性（AMD RDNA3）
 
@@ -63,7 +65,7 @@ macOS 上没有 Vulkan：crispasr 走 **Metal**（日志里是
   `C:\…\VideoZhSub/models`，混合分隔符不影响路径解析；
   需要规范化路径时用 `env.normalize()`。
 - **段数口径**：`识别完成: N 段（对齐前）` 是 ASR 原始分段（每块可能多段），
-  `[校对] 重建 M 段 (原 N 段)` 是按标点/停顿重建后的字幕段，M ≠ N 属正常。
+  `对齐重建 M 段 (原 N 段)` 是按标点/停顿重建后的字幕段，M ≠ N 属正常。
 
 ## 已知限制
 

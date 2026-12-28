@@ -12,6 +12,7 @@ Hy-MT3 也走这里：官方已发 GGUF，按普通 GGUF 模型下载（不需�
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -29,11 +30,28 @@ if importlib.util.find_spec("hf_transfer") is not None:   # 没装就别开，�
     env.set_default(env.HF_HUB_ENABLE_HF_TRANSFER, "1")
 
 from videosub import modelhub  # noqa: E402  （REQUIRED_ROLES / role_status 在包 __init__）
-from videosub.modelhub import catalog, fetch, resolve  # noqa: E402
+from videosub.utils.log import get_logger, run_cli  # noqa: E402
+
+log = get_logger("下载")
+
+
+def _mod(name: str):
+    """按需加载模型子模块；同时尊重测试对模块级同名属性的替换。"""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    return importlib.import_module(f"videosub.modelhub.{name}")
+
+
+def __getattr__(name: str):
+    if name in ("catalog", "fetch", "resolve"):
+        return _mod(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main() -> int:
     args = _args.parser_for(__file__).parse_args()
+    catalog, fetch = _mod("catalog"), _mod("fetch")
 
     names = list(args.engines)
     if args.role:
@@ -41,26 +59,26 @@ def main() -> int:
         known = [r for r, _ in modelhub.REQUIRED_ROLES]
         bad = [r for r in roles if r not in known]
         if bad:
-            print(f"[错误] 没有这些角色: {', '.join(bad)}"
-                  f"（可选: {', '.join(known)}）", file=sys.stderr)
+            log.error(f"没有这些角色: {', '.join(bad)}"
+                      f"（可选: {', '.join(known)}）")
             return 2
         # 一个角色可能有多个模型（翻译就有一堆），全给 fetch 去挑。
         # 这里看的是已启用的适配器，不是本机是否已有文件；缺文件正是要下载的理由。
         by_role = {r: catalog.by_role(r) for r in roles}
         empty = list(dict.fromkeys(r for r in roles if not by_role[r]))
         if empty:
-            print(f"[错误] 这些角色没有启用的模型: {', '.join(empty)}", file=sys.stderr)
+            log.error(f"这些角色没有启用的模型: {', '.join(empty)}")
             return 2
         names = [n for r in roles for n in by_role[r]]
     elif args.all or not names:
         names = catalog.translate_engines()
     unknown = [n for n in names if catalog.canonical(n) is None]
     if unknown:
-        print(f"[错误] catalog 里没有: {', '.join(unknown)}", file=sys.stderr)
+        log.error(f"catalog 里没有: {', '.join(unknown)}")
         return 2
     names = list(dict.fromkeys(names))
     return 1 if fetch.fetch(names, dry_run=args.dry_run, force=args.force) else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run_cli(main))

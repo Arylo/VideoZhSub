@@ -29,10 +29,13 @@ from pathlib import Path
 
 from ..db.sqlite import Store, connect_readonly
 from ..utils import env
+from ..utils.log import get_logger
 from ..utils.text import valid_language, valid_translation
-from ..utils.util import line_id, log
+from ..utils.util import line_id
 from ..utils.util import norm_text as _norm
 from . import db_file
+
+log = get_logger("记忆")
 
 
 def valid_score(value) -> float | None:
@@ -61,7 +64,7 @@ def open_readonly(path: str | Path | None = None) -> sqlite3.Connection:
     conn = connect_readonly(target)
     if "model_id" not in {row[1] for row in conn.execute("PRAGMA table_info(tr)")}:
         conn.close()
-        raise SystemExit(f"[错误] {target} 还是旧结构（tr 没有 model_id 列）："
+        raise SystemExit(f"{target} 还是旧结构（tr 没有 model_id 列）："
                          "先跑一次 zhsub 让它自动迁移（只读工具不改库）")
     return conn
 
@@ -295,7 +298,7 @@ class Memory(Store):
                       AND t.rev IS NULL""", (json.dumps(items),))
             return [row for row in rows if valid_translation(row["text"])]
         except sqlite3.Error as exc:
-            log(f"  [同步] 读取待补分译文失败，本轮跳过补分: {exc}")
+            log.warn(f"读取待补分译文失败，本轮跳过补分: {exc}")
             return []
 
     def set_rejected_scores(self, items: list[tuple[dict, float]]) -> list[str]:
@@ -322,7 +325,7 @@ class Memory(Store):
                     if changed:
                         written.append(item["line_id"])
         except sqlite3.Error as exc:
-            log(f"  [同步] 写入补分失败，本轮保留待补分译文: {exc}")
+            log.warn(f"写入补分失败，本轮保留待补分译文: {exc}")
             return []
         return written
 
@@ -410,7 +413,7 @@ class Memory(Store):
                                    if pending}
             return sorted(ids)
         except sqlite3.Error as exc:
-            log(f"  [记忆] 清理被拒收的原文失败，保持原样: {exc}")
+            log.warn(f"清理被拒收的原文失败，保持原样: {exc}")
             return []
 
     def purge_invalid_translations(self, items: list[dict] | None = None) -> list[str]:
@@ -444,7 +447,7 @@ class Memory(Store):
                                     json_extract(value, '$[1]') FROM json_each(?))""", params)
             return sorted({key[0] for key in keys})
         except sqlite3.Error as exc:
-            log(f"  [记忆] 清理无效译文失败，保持原样: {exc}")
+            log.warn(f"清理无效译文失败，保持原样: {exc}")
             return []
 
     def reset_invalid_scores(self) -> tuple[int, list[str]]:
@@ -474,7 +477,7 @@ class Memory(Store):
                         lines.add(str(row[0]))
             return changed, sorted(lines)
         except sqlite3.Error as exc:
-            log(f"  [记忆] 清理无效评分失败: {exc}")
+            log.warn(f"清理无效评分失败: {exc}")
             return 0, []
 
     def best_candidate(self, lid: str) -> dict | None:

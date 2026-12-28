@@ -90,3 +90,4 @@ node_modules/
 .turbo/
 !**/.agents/docs/rules/**
 .agent-teams/
+.dsh-cost/

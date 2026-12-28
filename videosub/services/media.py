@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 from videosub.utils import env
-from videosub.utils.util import fmt_dur, log
+from videosub.utils.log import get_logger, replace_unencodable
+from videosub.utils.util import fmt_dur
+
+log = get_logger("烧字幕")
 
 PROBE_TIMEOUT = 60.0
 EXTRACT_TIMEOUT = 1800.0
@@ -29,20 +33,20 @@ def probe(ffprobe: str, src: Path, timeout: float | None = None) -> dict:
         cp = run_quiet([ffprobe, "-v", "error", "-print_format", "json",
                         "-show_format", "-show_streams", str(src)], timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise SystemExit(f"[错误] ffprobe 超时（{timeout:g} 秒）:\n{src}") from None
+        raise SystemExit(f"ffprobe 超时（{timeout:g} 秒）:\n{src}") from None
     if cp.returncode != 0:
-        raise SystemExit(f"[错误] ffprobe 打不开该文件:\n{cp.stdout.strip()[:600]}")
+        raise SystemExit(f"ffprobe 打不开该文件:\n{cp.stdout.strip()[:600]}")
     try:
         data = json.loads(cp.stdout or "{}")
     except ValueError:
-        raise SystemExit("[错误] ffprobe 返回的不是 JSON：\n"
+        raise SystemExit("ffprobe 返回的不是 JSON：\n"
                          + (cp.stdout or "").strip()[:600]) from None
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"
                   and s.get("disposition", {}).get("attached_pic", 0) != 1), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video is None:
-        raise SystemExit("[错误] 这个文件里没有视频轨。")
+        raise SystemExit("这个文件里没有视频轨。")
     duration = 0.0
     for value in (data.get("format", {}).get("duration"),
                   video.get("duration"), (audio or {}).get("duration")):
@@ -90,9 +94,9 @@ def extract_audio(ffmpeg: str, src: Path, dst: Path,
     try:
         cp = run_quiet(cmd, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise SystemExit(f"[错误] 抽取音频超时（{timeout:g} 秒）:\n{src}") from None
+        raise SystemExit(f"抽取音频超时（{timeout:g} 秒）:\n{src}") from None
     if cp.returncode != 0 or not dst.is_file():
-        raise SystemExit(f"[错误] 抽取音频失败:\n{cp.stdout.strip()[-800:]}")
+        raise SystemExit(f"抽取音频失败:\n{cp.stdout.strip()[-800:]}")
 
 
 def run_with_progress(cmd: list[str], cwd: str, total: float, label: str,
@@ -141,7 +145,7 @@ def run_with_progress(cmd: list[str], cwd: str, total: float, label: str,
                         last = pct
                         elapsed = time.time() - started
                         eta = elapsed / max(pct, 0.1) * (100 - pct)
-                        log(f"    {label} {pct:5.1f}%  已用 {fmt_dur(elapsed)}  预计剩余 {fmt_dur(eta)}")
+                        log.info(f"{label} {pct:5.1f}%  已用 {fmt_dur(elapsed)}  预计剩余 {fmt_dur(eta)}")
         proc.wait()
     finally:
         done.set()
@@ -190,11 +194,11 @@ def _ass_filter(ass_name: str, cfg: dict) -> str:
     # 配置里可能写的是 ~/.fonts 或 <ZHSUB_HOME>/fonts，先展开了再判存在。
     fonts_dir = env.expand(str(fonts_dir))
     if not Path(fonts_dir).is_dir():
-        raise SystemExit(f"[错误] 字体目录不存在: {fonts_dir}")
+        raise SystemExit(f"字体目录不存在: {fonts_dir}")
     if env.IS_MACOS and not vcfg.get("fonts_dir"):
         font = Path(fonts_dir) / "SourceHanSansSC-Regular.otf"
         if not font.is_file():
-            raise SystemExit(f"[错误] 默认字体不存在: {font}")
+            raise SystemExit(f"默认字体不存在: {font}")
     return f"{out}:fontsdir={_filter_escape(fonts_dir)}"
 
 
@@ -235,11 +239,16 @@ def burn(ffmpeg: str, src: Path, ass_name: str, out: Path, info: dict, cfg: dict
     cp = run_with_progress(build(encoder), workdir, info["duration"], "烧字幕")
     if cp.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
         if encoder != fallback:
-            log(f"  {encoder} 失败，改用 {fallback} 重试…")
-            log("  " + "\n  ".join(cp.stdout.strip().splitlines()[-4:]))
+            log.warn(f"{encoder} 失败，改用 {fallback} 重试…")
+            tail = "  " + "\n  ".join(cp.stdout.strip().splitlines()[-4:]) + "\n"
+            try:
+                sys.stdout.write(tail)
+            except UnicodeEncodeError:
+                sys.stdout.write(replace_unencodable(tail, getattr(sys.stdout, "encoding", None)))
+            sys.stdout.flush()
             if out.exists():
                 out.unlink()
             cp = run_with_progress(build(fallback), workdir, info["duration"], "烧字幕")
         if cp.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
-            raise SystemExit(f"[错误] 生成成片失败:\n{cp.stdout.strip()[-1200:]}")
-    log(f"  成片完成, 用时 {time.time() - started:.0f}s")
+            raise SystemExit(f"生成成片失败:\n{cp.stdout.strip()[-1200:]}")
+    log.info(f"成片完成, 用时 {time.time() - started:.0f}s")

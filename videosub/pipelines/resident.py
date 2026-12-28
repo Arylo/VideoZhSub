@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from videosub.utils.util import log
+from videosub.utils.log import get_logger
+
+log = get_logger("翻译")
 
 
 class ResidentPipeline:
@@ -30,4 +32,4 @@ class ResidentPipeline:
                     idxs.append(i)
             commit(name, idxs)          # 这一批立刻评分 + 入库
             done += len(chunk)
-            log(f"    [{label}] 已入库 {done}/{len(need)} 句")
+            log.info(f"{label} 已入库 {done}/{len(need)} 句")

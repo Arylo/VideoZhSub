@@ -102,7 +102,7 @@ def target_path(name: str, folder: Path | None = None) -> Path:
     """fetch 应该把文件放到哪里（`models_dir/<files[0]>`）。"""
     key = catalog.canonical(name)
     if key is None:
-        raise SystemExit(f"[错误] catalog 里没有这个模型: {name}")
+        raise SystemExit(f"catalog 里没有这个模型: {name}")
     return (folder or models_dir()) / catalog.MODELS[key]["files"][0]
 
 

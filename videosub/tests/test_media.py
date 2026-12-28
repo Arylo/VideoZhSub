@@ -1,11 +1,14 @@
 """Timeout behavior for media subprocesses."""
 
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from videosub.services import media
@@ -61,6 +64,51 @@ class MediaTimeoutTests(unittest.TestCase):
         self.assertEqual(cp.returncode, 0)
         self.assertNotIn("超时", cp.stdout)
         self.assertGreaterEqual(elapsed, 1.0)
+
+
+class MediaBurnEncodingTests(unittest.TestCase):
+    def test_gbk_stdout_burn_echo_falls_back_without_crashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src.mp4"
+            ass = root / "a.ass"
+            out = root / "out.mp4"
+            cfg = {"video": {
+                "encoder": "bad_encoder",
+                "fallback_encoder": "libx264",
+                "fonts_dir": str(root),
+            }}
+            info = {"duration": 1.0, "audio_codec": "aac"}
+            calls = []
+
+            def fake_run(cmd, workdir, duration, label):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    return SimpleNamespace(
+                        returncode=1,
+                        stdout="第一段 🔥\n  第二段 ok\n",
+                    )
+                out.write_bytes(b"video")
+                return SimpleNamespace(returncode=0, stdout="")
+
+            buf = io.BytesIO()
+            gbk_stdout = io.TextIOWrapper(buf, encoding="gbk", errors="strict", newline="")
+            err = io.StringIO()
+            with mock.patch.object(media, "run_with_progress", side_effect=fake_run), \
+                    mock.patch.object(sys, "stdout", gbk_stdout), \
+                    contextlib.redirect_stderr(err):
+                media.burn("ffmpeg", src, str(ass), out, info, cfg)
+            gbk_stdout.flush()
+            stdout_text = buf.getvalue().decode("gbk")
+            written = out.read_bytes()
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("bad_encoder", calls[0])
+        self.assertIn("libx264", calls[1])
+        self.assertEqual(written, b"video")
+        self.assertIn("  第一段 ?\n    第二段 ok\n", stdout_text)
+        self.assertNotIn("🔥", stdout_text)
+        self.assertIn("bad_encoder 失败，改用 libx264 重试", err.getvalue())
 
 
 if __name__ == "__main__":

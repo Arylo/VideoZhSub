@@ -6,7 +6,9 @@ from pathlib import Path
 
 from ..modelhub import adapters
 from ..modelhub.params import clean_model, engine_label, engine_layers
-from ..utils.util import log
+from ..utils.log import get_logger
+
+log = get_logger("清洗")
 
 def fuse_clean_lines(lines: list[str], details: dict[str, list[list[dict]]],
                      mode: str = "strict") -> list[str | None]:
@@ -79,18 +81,18 @@ def run_cleanups(segments: list[dict], cfg: dict) -> tuple[list[dict], dict, dic
     reports: dict[str, dict] = {}
 
     for name in engines:
-        llm = adapters.load(name, cfg, log=log, path=clean_model(cfg, name), role="清洗",
+        llm = adapters.load(name, cfg, log=get_logger("清洗"), path=clean_model(cfg, name), role="清洗",
                             gpu_layers=engine_layers(cfg, name))
         if not llm.usable:
-            log(f"  [{llm.label}] 跳过（{llm.error or '模型不可用'}），这一路不参与融合")
+            log.warn(f"{llm.label} 跳过（{llm.error or '模型不可用'}），这一路不参与融合")
             continue
         cleaned, report, pieces = llm.clean_detailed(texts)
         details[name] = pieces
         reports[name] = report
-        log(f"  [{llm.label}] {report['lines']} 行/{report.get('pieces', 0)} 小句 -> "
-            f"删掉 {report['dropped']} 行, "
-            f"改写 {report['changed']} 行（正则补擦 {report.get('polished', 0)} 行）, "
-            f"兜底 {report['fallback']} 句, 用 {report['seconds']:.0f}s")
+        log.info(f"{llm.label} {report['lines']} 行/{report.get('pieces', 0)} 小句 -> "
+                 f"删掉 {report['dropped']} 行, "
+                 f"改写 {report['changed']} 行（正则补擦 {report.get('polished', 0)} 行）, "
+                 f"兜底 {report['fallback']} 句, 用 {report['seconds']:.0f}s")
 
     keep_clean = bool(ccfg.get("keep_clean_session", False))
     if not keep_clean:
@@ -110,7 +112,6 @@ def run_cleanups(segments: list[dict], cfg: dict) -> tuple[list[dict], dict, dic
         kept.append(item)
 
     dropped = len(segments) - len(kept)
-    log(f"  [清洗] 融合 {len(details)} 个模型（{mode}）：{len(segments)} 行 -> 保留 {len(kept)} 行"
-        f"（删掉 {dropped} 行）")
+    log.info(f"融合 {len(details)} 个模型（{mode}）：{len(segments)} 行 -> 保留 {len(kept)} 行"
+             f"（删掉 {dropped} 行）")
     return kept, {}, reports
-

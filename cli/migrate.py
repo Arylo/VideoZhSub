@@ -23,20 +23,27 @@ import _args  # noqa: E402  （cli/_args.py）
 from videosub.db import migrate  # noqa: E402
 from videosub.db import sqlite as db  # noqa: E402
 from videosub.services import db_file  # noqa: E402
+from videosub.utils.log import get_logger, run_cli  # noqa: E402
+
+log = get_logger("迁移")
 
 
 def _report(path: Path, strict: bool) -> int:
     """只读列出状态；strict（--check）时任何非 applied 都算失败。"""
-    print(f"库: {path}")
+    log.info(f"库: {path}")
     if not path.is_file():
-        print("  还没建库（第一次跑主流程或 `python cli/migrate.py` 时自动建）")
+        message = "还没建库（第一次跑主流程或 `python cli/migrate.py` 时自动建）"
+        (log.error if strict else log.info)(message)
         return 1 if strict else 0
     with closing(db.connect_readonly(path)) as conn:
         states = migrate.status(conn)
     for name, state in states.items():
-        print(f"  {state:8} {name}")
+        log.info(f"{state:8} {name}")
     ready = all(state == "applied" for state in states.values())
-    return int(strict and not ready)
+    if strict and not ready:
+        log.error("迁移未全部执行或账本不一致；请先运行 python cli/migrate.py 并重新检查")
+        return 1
+    return 0
 
 def main() -> int:
     opts = _args.parser_for(__file__).parse_args()
@@ -45,12 +52,12 @@ def main() -> int:
     try:
         if opts.status or opts.check:
             return _report(path, strict=opts.check)
-        db.prepare(path, log=print)
+        db.prepare(path, log=log)
     except (OSError, sqlite3.Error, SystemExit) as exc:
-        print(f"迁移命令失败：{exc}", file=sys.stderr)
+        log.error(f"迁移命令失败：{exc}")
         return 1
-    print("迁移已全部执行，账本核对通过。")
+    log.info("迁移已全部执行，账本核对通过。")
     return 0
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_cli(main))

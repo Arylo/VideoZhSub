@@ -17,13 +17,22 @@
 
 from __future__ import annotations
 
-from . import catalog, fetch, resolve
+import importlib
 
 DISABLED_NOTE = "catalog 里标了 disabled，见 catalog.py 的 note"
 
 
+def __getattr__(name: str):
+    """按需加载子模块：导入包本身不应触发 catalog 的启动期校验。"""
+    if name in ("catalog", "fetch", "resolve"):
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def table(names: list[str] | None = None) -> list[dict]:
     """每个模型一行：名字 / 显示名 / 角色 / 状态 / 解析到的路径。"""
+    from . import catalog, resolve
+
     rows = []
     for name in (names or list(catalog.MODELS)):
         key = catalog.canonical(name) or name
@@ -50,11 +59,13 @@ def need(name: str, label: str) -> str:
 
     到“真的要用这个模型”的时候才调，不要一启动就把可选模型都查一遍。
     """
+    from . import catalog, resolve
+
     found = resolve.resolve(name)
     if found is None:
         meta = catalog.MODELS.get(catalog.canonical(name) or "") or {}
         expected = (meta.get("files") or [name])[0]
-        raise SystemExit(f"[错误] 找不到 {label}（{expected}），请放进 {resolve.models_dir()}")
+        raise SystemExit(f"找不到 {label}（{expected}），请放进 {resolve.models_dir()}")
     return str(found)
 
 
@@ -70,6 +81,8 @@ def apply(cfg: dict, log=None, extra_engines=None) -> dict:
     cfg 中已有的路径值作为 override 优先参与解析。
     `extra_engines` 只额外解析路径（例如 --polish 的引擎），不把它加入主翻译引擎。
     """
+    from . import catalog, resolve
+
     tcfg = cfg.setdefault("translate", {})
     lcfg = cfg.setdefault("llm", {})
     acfg = cfg.setdefault("asr", {})
@@ -143,7 +156,7 @@ def apply(cfg: dict, log=None, extra_engines=None) -> dict:
     if log:
         for row in table():
             state = "OK  " if row["path"] else "缺失"
-            log(f"  {state} {row['label']:26} {row['path'] or row['file']}")
+            log.info(f"{state} {row['label']:26} {row['path'] or row['file']}")
     return cfg
 
 
@@ -162,18 +175,22 @@ def role_status() -> dict[str, list[str]]:
 
     禁用（json 里 status 不是 ok）和文件缺失都不算；和真正加载时用同一套解析。
     """
+    from . import catalog, resolve
+
     return {role: [n for n in catalog.by_role(role) if resolve.resolve(n)]
             for role, _ in REQUIRED_ROLES}
 
 def require_roles() -> dict[str, list[str]]:
     """六类模型各至少一个；缺哪类就 SystemExit（主管线启动前调）。"""
+    from . import resolve
+
     states = role_status()
     missing = [f"{label}（role {role}）"
                for role, label in REQUIRED_ROLES if not states[role]]
     if missing:
-        raise SystemExit("[错误] 这几类模型一个都没找到：" + "、".join(missing)
-                         + f"\n  把模型放进 {resolve.models_dir()}，文件名按 adapters/*.json 的 pattern；"
-                         "\n  python -m videosub.modelhub verify 可以逐类看缺什么。")
+        raise SystemExit("这几类模型一个都没找到：" + "、".join(missing)
+                         + f"\n把模型放进 {resolve.models_dir()}，文件名按 adapters/*.json 的 pattern；"
+                         "\npython -m videosub.modelhub verify 可以逐类看缺什么。")
     return states
 
 __all__ = ["catalog", "resolve", "fetch", "table", "missing", "need", "apply",

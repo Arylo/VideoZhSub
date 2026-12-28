@@ -15,6 +15,7 @@ from unittest import mock
 from videosub.pipelines import main, sync_remote
 from videosub.services import memory as memory_service
 from videosub.services import models_db, remote
+from videosub.tests.log_capture import Streams, count_block
 from videosub.tests.test_sync import FakeApi, SyncLocalBase
 
 
@@ -82,15 +83,19 @@ class SyncLockFailureTests(SyncLocalBase):
         cli_sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli_sync)
 
-        out = io.StringIO()
         argv = ["sync.py", "--db", str(self.db_path), "--model", "hy_mt"]
         with mock.patch.object(remote, "enabled", return_value=True), \
-                mock.patch.object(sys, "argv", argv), redirect_stdout(out):
+                mock.patch.object(sys, "argv", argv), Streams() as streams:
             code = cli_sync.main()
         self.assertEqual(code, 1)
-        self.assertIn("手动同步未执行", out.getvalue())
-        self.assertIn("IsADirectoryError", out.getvalue())
-        self.assertNotIn("Traceback", out.getvalue())
+        self.assertEqual(streams.stdout, "")
+        self.assertEqual(len(streams.err), 1)
+        label, message = streams.err[0]
+        self.assertEqual(label, "错误")
+        self.assertIn("手动同步未执行", message)
+        self.assertIn("IsADirectoryError", message)
+        self.assertNotIn("Traceback", streams.stdout)
+        self.assertNotIn("Traceback", streams.stderr)
         self.assertEqual(self.fake.stats, [])
         self.assertEqual(self.fake.pushes, [])
 
@@ -126,11 +131,13 @@ class ChildHandoffTests(unittest.TestCase):
             both=False, video_only=False, srt_only=False, no_translate=False,
             recursive=False, no_memory=False, skip_done=False, fast=True)
         with mock.patch.object(main.subprocess, "call", return_value=0) as call, \
-                mock.patch.object(main, "log"):
+                Streams() as streams:
             code = main._run_child(Path("a.mp4"), opts, 1, 2,
                                    engines=["hy_mt", "qwen3"],
                                    polish={"engine": "galtransl", "pct": 25})
         self.assertEqual(code, 0)
+        self.assertEqual(streams.out, [("视频", "子进程 1/2 a.mp4")])
+        self.assertEqual(streams.err, [])
         cmd = call.call_args.args[0]
         self.assertEqual(cmd[0], sys.executable)
         self.assertEqual(cmd[1], str(Path(main.REPO_ROOT) / "cli" / "zhsub.py"))
@@ -233,7 +240,7 @@ class IsolatedMainTests(SyncLocalBase):
         return lid
 
     def _run_main(self, opts, *, targets=("a.mp4", "b.mp4"), child_fn=None,
-                  process_fn=None, out=None):
+                  process_fn=None, streams=None):
         from videosub.services import asr, llm
 
         child = mock.Mock(side_effect=child_fn)
@@ -265,7 +272,7 @@ class IsolatedMainTests(SyncLocalBase):
             stack.enter_context(mock.patch.object(asr, "gpu_backend", return_value="cpu"))
             stack.enter_context(mock.patch.object(llm, "release_llm"))
             stack.enter_context(mock.patch("atexit.register"))
-            stack.enter_context(redirect_stdout(out if out is not None else io.StringIO()))
+            stack.enter_context(streams if streams is not None else Streams())
             rc = main.run(opts)
         return rc, child, process
 
@@ -525,9 +532,9 @@ class IsolatedMainTests(SyncLocalBase):
             self._child_rows(index)
             return 0
 
-        out = io.StringIO()
+        streams = Streams()
         rc, child, process = self._run_main(
-            self._opts(), child_fn=child_fn, out=out)
+            self._opts(), child_fn=child_fn, streams=streams)
         self.assertEqual(rc, 0)
         self.assertEqual(seen, [(1, False), (2, True)])
         self.assertEqual(child.call_count, 2)
@@ -542,15 +549,22 @@ class IsolatedMainTests(SyncLocalBase):
         self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 2)
         self.assertEqual(self.mem.db.execute(
             "SELECT COUNT(*) FROM tr WHERE rev IS NOT NULL").fetchone()[0], 0)
-        text = out.getvalue()
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertLess(text.index(notice), text.index("完成:"))
-        self.assertNotIn("本地翻译继续", text)
-        self.assertIn(
-            f"[同步] 推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
-            text)
-        self.assertNotIn("本地翻译继续", text)
+        notice_lines = notice.splitlines()
+        self.assertEqual(len(notice_lines), 3)
+        self.assertEqual(streams.err, [
+            ("警告", f"推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送"),
+        ] + [("警告", line) for line in notice_lines])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertNotIn(notice, streams.stdout)
+        report = [(label, msg) for label, msg in streams.out if label == "报告"]
+        self.assertEqual(len(report), 1)
+        self.assertEqual(report[0][0], "报告")
+        self.assertTrue(report[0][1].startswith("完成: 成功 2 个 / 失败 0 个, 总用时 "))
+        self.assertLess(streams.merged.index(notice_lines[-1]), streams.merged.index("完成:"))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
+        self.assertEqual(streams.stdout.count("D1 每日免费配额已用尽"), 0)
 
     def test_zero_target_startup_quota_notifies_once_and_exits_zero(self):
         def stat_handler(table, model_id, local_rev):
@@ -559,9 +573,9 @@ class IsolatedMainTests(SyncLocalBase):
             return None
 
         self.fake.stat_handler = stat_handler
-        out = io.StringIO()
+        streams = Streams()
         rc, child, process = self._run_main(
-            self._opts(), targets=(), out=out)
+            self._opts(), targets=(), streams=streams)
         self.assertEqual(rc, 0)
         child.assert_not_called()
         process.assert_not_called()
@@ -572,14 +586,21 @@ class IsolatedMainTests(SyncLocalBase):
         self.assertEqual(self.fake.pushes, [])
         self.assertEqual(self.fake.pulls, [])
         self.assertEqual(len(self.fake.stats), 1)
-        text = out.getvalue()
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertLess(text.index(notice), text.index("没有需要处理的视频"))
-        self.assertIn(
-            "[同步] 启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送", text)
-        self.assertNotIn("本地翻译继续", text)
-        self.assertNotIn("None", text)
+        notice_lines = notice.splitlines()
+        self.assertEqual(streams.err, [
+            ("警告", "启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送"),
+        ] + [("警告", line) for line in notice_lines])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertNotIn(notice, streams.stdout)
+        self.assertEqual([(label, msg) for label, msg in streams.out if label == "报告"],
+                         [("报告", "没有需要处理的视频（已跳过 0 个）。")])
+        self.assertLess(streams.merged.index(notice_lines[-1]),
+                        streams.merged.index("没有需要处理的视频"))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
+        self.assertNotIn("None", streams.stdout)
+        self.assertNotIn("None", streams.stderr)
 
     def test_normal_finish_fallback_prints_once_after_completion_line(self):
         self.fake.push_handler = self._push_written_rows
@@ -590,9 +611,9 @@ class IsolatedMainTests(SyncLocalBase):
             self.mem.quota_notice_shown = False
             return 0
 
-        out = io.StringIO()
+        streams = Streams()
         rc, child, process = self._run_main(
-            self._opts(), targets=("a.mp4",), child_fn=child_fn, out=out)
+            self._opts(), targets=("a.mp4",), child_fn=child_fn, streams=streams)
         self.assertEqual(rc, 0)
         self.assertEqual(child.call_count, 1)
         process.assert_not_called()
@@ -600,10 +621,11 @@ class IsolatedMainTests(SyncLocalBase):
         self.assertFalse(self.mem.push_failed)
         self.assertTrue(self.mem.quota_exceeded)
         self.assertTrue(self.mem.quota_notice_shown)
-        text = out.getvalue()
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertLess(text.index("完成:"), text.index(notice))
+        self.assertEqual(streams.err, [("警告", line) for line in notice.splitlines()])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertNotIn(notice, streams.stdout)
+        self.assertLess(streams.merged.index("完成:"), streams.merged.index(notice.splitlines()[0]))
 
     def test_zero_target_finish_fallback_prints_once_after_zero_line(self):
         def stat_handler(table, model_id, local_rev):
@@ -613,19 +635,21 @@ class IsolatedMainTests(SyncLocalBase):
             return None
 
         self.fake.stat_handler = stat_handler
-        out = io.StringIO()
+        streams = Streams()
         rc, child, process = self._run_main(
-            self._opts(), targets=(), out=out)
+            self._opts(), targets=(), streams=streams)
         self.assertEqual(rc, 0)
         child.assert_not_called()
         process.assert_not_called()
         self.assertTrue(self.mem.quota_exceeded)
         self.assertTrue(self.mem.quota_notice_shown)
-        text = out.getvalue()
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertLess(text.index("没有需要处理的视频"), text.index(notice))
-        self.assertNotIn("本地翻译继续", text)
+        self.assertEqual(streams.err, [("警告", line) for line in notice.splitlines()])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertNotIn(notice, streams.stdout)
+        self.assertLess(streams.merged.index("没有需要处理的视频"), streams.merged.index(notice.splitlines()[0]))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
 
     def test_successful_run_has_no_quota_notice(self):
         self.fake.push_handler = self._push_written_rows
@@ -634,16 +658,19 @@ class IsolatedMainTests(SyncLocalBase):
             self._child_rows(index)
             return 0
 
-        out = io.StringIO()
+        streams = Streams()
         rc, child, process = self._run_main(
-            self._opts(), targets=("only.mp4",), child_fn=child_fn, out=out)
+            self._opts(), targets=("only.mp4",), child_fn=child_fn, streams=streams)
         self.assertEqual(rc, 0)
         self.assertEqual(child.call_count, 1)
         process.assert_not_called()
         self.assertFalse(self.mem.quota_exceeded)
         self.assertFalse(self.mem.quota_notice_shown)
-        self.assertNotIn(sync_remote.quota_notice(), out.getvalue())
-        self.assertNotIn("D1 每日免费配额已用尽", out.getvalue())
+        self.assertNotIn(sync_remote.quota_notice(), streams.stdout)
+        self.assertNotIn(sync_remote.quota_notice(), streams.stderr)
+        self.assertNotIn("D1 每日免费配额已用尽", streams.stdout)
+        self.assertNotIn("D1 每日免费配额已用尽", streams.stderr)
+        self.assertEqual(streams.err, [])
 
 
 class SyncCliQuotaTests(SyncLocalBase):
@@ -658,10 +685,10 @@ class SyncCliQuotaTests(SyncLocalBase):
 
         self.cli = cli_sync
 
-    def _run_cli(self, out):
+    def _run_cli(self, streams):
         argv = ["sync.py", "--db", str(self.db_path), "--model", "hy_mt"]
         with mock.patch.object(remote, "enabled", return_value=True), \
-                mock.patch.object(sys, "argv", argv), redirect_stdout(out):
+                mock.patch.object(sys, "argv", argv), streams:
             return self.cli.main()
 
     def _written(self, table, model_id, rows):
@@ -681,17 +708,21 @@ class SyncCliQuotaTests(SyncLocalBase):
         self.fake.stat_handler = lambda table, *_a: (
             (_ for _ in ()).throw(self.fake.QuotaExceededError("/sync/stat", "read"))
             if table == "model" else None)
-        out = io.StringIO()
-        code = self._run_cli(out)
+        streams = Streams()
+        code = self._run_cli(streams)
         self.assertEqual(code, 1)
-        text = out.getvalue()
+        self.assertEqual(streams.out, [])
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertIn("启动同步失败；本次不推送", text)
-        self.assertLess(text.index(notice), text.index("启动同步失败；本次不推送"))
-        self.assertIn(
-            "[同步] 启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送", text)
-        self.assertNotIn("本地翻译继续", text)
+        self.assertEqual(streams.err, [
+            ("警告", "启动同步：D1 每日免费配额已用尽（读取配额）；本轮不再推送"),
+        ] + [("警告", line) for line in notice.splitlines()]
+            + [("错误", "启动同步失败；本次不推送（本地无效评分的清理已按启动规则执行）")])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        failure = "启动同步失败；本次不推送"
+        self.assertIn(failure, streams.stderr)
+        self.assertLess(streams.stderr.index(notice.splitlines()[0]), streams.stderr.index(failure))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
         self.assertEqual(self.fake.pushes, [])
         self.assertEqual(self.fake.pulls, [])
         self.assertEqual(len(self.fake.stats), 1)
@@ -707,20 +738,22 @@ class SyncCliQuotaTests(SyncLocalBase):
             return self._written(table, model_id, rows)
 
         self.fake.push_handler = push_handler
-        out = io.StringIO()
-        code = self._run_cli(out)
+        streams = Streams()
+        code = self._run_cli(streams)
         self.assertEqual(code, 1)
-        text = out.getvalue()
+        self.assertEqual(streams.out, [])
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertIn(
-            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）", text)
-        self.assertNotIn("（部分失败，本地待推编号保留为空）", text)
-        self.assertLess(text.index(notice), text.index("推送 line 1 行"))
-        self.assertIn(
-            f"[同步] 推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送",
-            text)
-        self.assertNotIn("本地翻译继续", text)
+        summary = "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）"
+        self.assertEqual(streams.err, [
+            ("警告", f"推送 tr:{self.hy_id}：D1 每日免费配额已用尽（写入配额）；本轮不再推送"),
+        ] + [("警告", line) for line in notice.splitlines()] + [("错误", summary)])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertIn(summary, streams.stderr)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", streams.stdout)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", streams.stderr)
+        self.assertLess(streams.stderr.index(notice.splitlines()[0]), streams.stderr.index("推送 line 1 行"))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
         self.assertEqual([t for t, _m, _rows in self.fake.pushes], ["line", "tr"])
         self.assertEqual(self.mem.pending_lines(), [])
         self.assertEqual([row["line_id"] for row in self.mem.pending_trs(self.hy_id)], [lid])
@@ -735,33 +768,33 @@ class SyncCliQuotaTests(SyncLocalBase):
             return self._written(table, model_id, rows)
 
         self.fake.push_handler = push_handler
-        out = io.StringIO()
-        code = self._run_cli(out)
+        streams = Streams()
+        code = self._run_cli(streams)
         self.assertEqual(code, 1)
-        text = out.getvalue()
-        self.assertEqual(text.count(sync_remote.quota_notice()), 0)
-        self.assertNotIn("D1 每日免费配额已用尽", text)
-        self.assertIn(
-            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（部分失败，本地待推编号保留为空）",
-            text)
-        self.assertNotIn("（D1 配额用尽，见上方提示）", text)
-        self.assertIn(
-            f"[同步] 推送 tr:{self.hy_id}失败，本轮不再推送：RemoteError: tr push failed",
-            text)
+        self.assertEqual(streams.out, [])
+        self.assertEqual(count_block(streams.err, sync_remote.quota_notice()), 0)
+        self.assertNotIn("D1 每日免费配额已用尽", streams.stdout)
+        self.assertNotIn("D1 每日免费配额已用尽", streams.stderr)
+        summary = "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（部分失败，本地待推编号保留为空）"
+        self.assertEqual(streams.err, [
+            ("错误", f"推送 tr:{self.hy_id}失败，本轮不再推送：RemoteError: tr push failed"),
+            ("错误", summary),
+        ])
+        self.assertNotIn("（D1 配额用尽，见上方提示）", streams.stdout)
+        self.assertNotIn("（D1 配额用尽，见上方提示）", streams.stderr)
         self.assertEqual([row["line_id"] for row in self.mem.pending_trs(self.hy_id)], [lid])
 
     def test_cli_success_returns_zero_without_quota_text(self):
         self._seed_pending()
         self.fake.push_handler = self._written
-        out = io.StringIO()
-        code = self._run_cli(out)
+        streams = Streams()
+        code = self._run_cli(streams)
         self.assertEqual(code, 0)
-        text = out.getvalue()
-        self.assertNotIn("D1 每日免费配额已用尽", text)
-        self.assertNotIn("D1 配额用尽", text)
-        self.assertNotIn("部分失败", text)
-        self.assertIn(
-            "推送 line 1 行、tr 1 行；收尾 best 拉取 0 行", text)
+        self.assertEqual(streams.out, [("同步", "推送 line 1 行、tr 1 行；收尾 best 拉取 0 行")])
+        self.assertEqual(streams.err, [])
+        self.assertNotIn("D1 每日免费配额已用尽", streams.stdout)
+        self.assertNotIn("D1 配额用尽", streams.stdout)
+        self.assertNotIn("部分失败", streams.stdout)
         self.assertEqual(self.mem.pending_lines(), [])
         self.assertEqual(self.mem.pending_trs(self.hy_id), [])
 
@@ -771,17 +804,21 @@ class SyncCliQuotaTests(SyncLocalBase):
             mem.quota_notice_shown = False
             return False
 
-        out = io.StringIO()
+        streams = Streams()
         with mock.patch.object(sync_remote, "startup", side_effect=fake_startup):
-            code = self._run_cli(out)
+            code = self._run_cli(streams)
         self.assertEqual(code, 1)
-        text = out.getvalue()
+        self.assertEqual(streams.out, [])
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertIn("启动同步失败；本次不推送", text)
-        self.assertLess(text.index("启动同步失败；本次不推送"), text.index(notice))
-        self.assertNotIn("本地翻译继续", text)
-        self.assertNotIn("None", text)
+        failure = "启动同步失败；本次不推送（本地无效评分的清理已按启动规则执行）"
+        self.assertEqual(streams.err, [("错误", failure)]
+                         + [("警告", line) for line in notice.splitlines()])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertLess(streams.stderr.index(failure), streams.stderr.index(notice.splitlines()[0]))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
+        self.assertNotIn("None", streams.stdout)
+        self.assertNotIn("None", streams.stderr)
         self.assertEqual(self.fake.pushes, [])
         self.assertEqual(self.fake.stats, [])
 
@@ -795,18 +832,21 @@ class SyncCliQuotaTests(SyncLocalBase):
             mem.push_failed = True
             return 0
 
-        out = io.StringIO()
+        streams = Streams()
         with mock.patch.object(sync_remote, "push_trs", side_effect=fake_push_trs):
-            code = self._run_cli(out)
+            code = self._run_cli(streams)
         self.assertEqual(code, 1)
-        text = out.getvalue()
+        self.assertEqual(streams.out, [])
         notice = sync_remote.quota_notice()
-        self.assertEqual(text.count(notice), 1)
-        self.assertIn(
-            "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）", text)
-        self.assertNotIn("（部分失败，本地待推编号保留为空）", text)
-        self.assertLess(text.index("推送 line 1 行"), text.index(notice))
-        self.assertNotIn("本地翻译继续", text)
+        summary = "推送 line 1 行、tr 0 行；收尾 best 拉取 0 行（D1 配额用尽，见上方提示）"
+        self.assertEqual(streams.err, [("错误", summary)]
+                         + [("警告", line) for line in notice.splitlines()])
+        self.assertEqual(count_block(streams.err, notice), 1)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", streams.stdout)
+        self.assertNotIn("（部分失败，本地待推编号保留为空）", streams.stderr)
+        self.assertLess(streams.stderr.index("推送 line 1 行"), streams.stderr.index(notice.splitlines()[0]))
+        self.assertNotIn("本地翻译继续", streams.stdout)
+        self.assertNotIn("本地翻译继续", streams.stderr)
         self.assertEqual([t for t, _m, _rows in self.fake.pushes], ["line"])
         self.assertEqual(len(self.mem.pending_trs(self.hy_id)), 1)
 
