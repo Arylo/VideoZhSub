@@ -92,4 +92,5 @@ python cli/sync.py                         :: 手动同步远端（需 .env 配�
 | [提交信息](.agents/docs/commit.md) | commit message 的格式、type / scope 清单、提交前检查 |
 | [工单操作](.agents/skills/ticket/SKILL.md) | ticket CLI：工单、计划、评论、状态与版本变更 |
 | [里程碑操作](.agents/skills/milestone/SKILL.md) | milestone CLI：版本三态、编号计划、发布联动与工单清单 |
+| [评审循环](.agents/skills/loop-review/SKILL.md) | 对计划或未提交代码独立评审、复核，按证据修订直到同一版通过 |
 | [里程碑规则](.agents/docs/rules/milestones/milestone-documents.md) | 版本状态的约束、清单派生与校验 |
