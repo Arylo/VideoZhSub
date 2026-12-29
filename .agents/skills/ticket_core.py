@@ -480,6 +480,7 @@ def _validate_ticket(root: Path, number: int) -> None:
             plan_numbers.append(int(match.group(1)))
         if not plan_numbers:
             raise TicketError("plan/ 目录为空")
+        plan_numbers.sort()
         if plan_numbers != list(range(1, max(plan_numbers) + 1)):
             raise TicketError("计划编号必须从 PLAN-1 起连续递增")
         for plan_number in plan_numbers:

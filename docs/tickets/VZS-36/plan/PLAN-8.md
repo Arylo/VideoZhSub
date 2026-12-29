@@ -1,0 +1,288 @@
+# PLAN-8 循环评审技能支持计划与代码
+
+- 制定时间：2026-12-30T01:19:39+08:00
+- Git 基线：feature/vzs-36-loop-review@bbca71（tree dd7764）
+- 工作区：未提交修改 11 项（HEAD tree 不包含）
+- 替代计划：[PLAN-7](PLAN-7.md)
+
+## 目标与依据
+
+**本次相对上一版的修订（PLAN-8 相对 PLAN-7）**
+
+第 4 轮评审与复核对 PLAN-7 的结论均为“需修订”。作者逐条核实后，本版作以下修订：
+
+- **F4-1 采纳**：1.1 的 SKILL.md 正文结构、1.3 的计划模式与实施步骤 2 明确要求：计划模式内单列标题为 `### 1.5 计划选择脚本` 的小节，写全本计划 1.5 的共同行为契约（TICKET 解析、TARGET 与帮助、默认候选、退出码与输出、只读限制）；1.7、验收 19 中“唯一规范是 SKILL.md 的 1.5”因此有实际承载。新增验收 20 核对 SKILL.md 的 1.5 小节存在，并与本计划 1.5、测试及 `scripts/AGENTS.md` 一致。
+- **F4-2 采纳（严格错误语义）**：ticket 的当前计划目标文件在工作区缺失或已删除时是错误：exit 1、stdout 为空、stderr 给原因，不进入候选计数，不当成候选少一个。删去 1.3 与 1.5 默认选择中“文件在工作区存在”“缺失/删除不算”的候选条件，并在 1.3、1.5、验收 13/15/16 与测试预期中统一。
+- **F4-3 采纳**：`-h`/`--help` 采用最高优先级：argv 任一位置出现完整等于 `-h` 或 `--help` 的参数就打印用法并 exit 0，不再检查其他参数；不出现时最多一个 TARGET，未知选项、多余参数 exit 1、stdout 空。1.5、验收 15/16 与测试清单补 `-h`、`VZS-36 --help`、`--help VZS-36` 的预期。
+- **A4-1 采纳**：跨实现逐字一致只要求非帮助用例的退出码、成功 stdout 路径和失败 stdout 空；stderr 只断言语义所需内容。帮助文本不逐字比较，只断言 exit 0、stdout 非空并包含用法与退出码含义；`-h`/`--help` 的优先级仍须各实现一致。
+- **用户补充采纳**：`SKILL.md` 不引用、不读取、不依赖 `scripts/AGENTS.md`；后者只供维护脚本的人阅读。已写入 1.1、1.3、1.7、步骤 2/4/13、验收 19/20 与风险。
+- 其余方案、边界与有效内容沿用 PLAN-7。
+
+现有 `.agents/skills/plan-review-loop/SKILL.md` 只针对工单或里程碑计划：每版由一名全新、独立、只读的评审代理评审，再由另一名全新、独立、只读的评审代理复核，作者按证据处置、修订后重审，直到同一版双通过。用户要求同一套循环评审也能用于代码 review，并指明入口：`/loop-review plan` 循环审核计划，`/loop-review code` 循环审核当前修改的代码。用户随后补充默认计划入口：不带目标的 `/loop-review plan` 审核未提交的最新 plan，未提交的 plan 只在一个 ticket 时继续，有多个 ticket 就退出，除非指定评哪个 ticket 的 plan；又要求新增专门判断要评审哪份 plan 的脚本、把 loop-review 作为不绑定具体 agent 的通用 skill，并给新技能配说明用法、流程、背景及原因的 README。之后又要求扩大多语言选择脚本并彻底删除 `plan-review-loop`。最新要求还要在技能脚本目录放一份 `AGENTS.md`，约定所有 `select_plan.*` 实现同步修改；用户明确 `SKILL.md` 不引用或使用 `scripts/AGENTS.md`。本计划把这项能力写成新的通用技能 `loop-review`，不保留旧入口。
+
+已定口径：
+
+- `/loop-review plan` 只评审一份计划版本；不带目标时只选未提交的 ticket 最新计划，候选 ticket 为 0 个或多个时退出不评，显式指定 ticket 或计划路径才选该目标。`/loop-review code` 只评审当前工作区相对 HEAD 的未提交代码改动。计划目标统一由同一行为契约的多语言选择脚本判定。
+- 计划默认选择只覆盖 ticket：最新 plan 是该 ticket `TICKET.md` 的 `当前计划` 所指版本；未提交是工作区当前内容相对 HEAD 新增或修改。同 ticket 有多个旧 PLAN 未提交也不改选旧版；里程碑计划不参与默认选择，须显式给出计划路径。
+- 显式 `/loop-review plan <ticket>` 取该 ticket 的当前计划；显式计划路径取该份计划。显式指定不看其他 ticket，也不要求目标未提交；没有有效当前计划或路径不存在就说明并退出，不自动新建或另选。
+- 一次循环只评一个对象。用户同时要求计划和代码时分开评审、各自固定输入和结论。
+- 两种模式共用：每轮由一名全新、独立、只读的评审代理评审，再由另一名同类评审代理复核；作者逐条核实并处置；同一版双通过才结束。具体用哪个 agent、模型或工具由执行环境提供，技能不固定。
+- 代码模式默认只读；只有用户明确要求修改时才改代码；不自动暂存、提交、推送、合并，也不改工单状态。
+- `loop-review` 自带面向使用者的 `README.md`，说清背景及原因、用法、流程、两种模式差异、各个选择脚本入口与边界；`SKILL.md` 是代理执行规则，两者不矛盾，README 不逐条复制规则正文。
+- 不保留 `plan-review-loop`：删除旧技能文件与空目录，实际对外只有 `loop-review` 一个技能入口；根 README 和交付文档只索引它。
+- 选择脚本目录自带 `AGENTS.md` 维护约定：修改任一 `select_plan.*`（包括行为等价的重构、注释或格式改动），或选择契约、测试、README 的脚本用法时，都须在同一次改动中检查并同步四份独立实现、`.bat` 入口、测试、`SKILL.md` 与 `README.md`；不得以“未改变输出”或“仅文档修改”为由只改一处。新增或删除实现也更新清单；不能只改一种语言或留下旧规则。它放在 `scripts/` 下，方便后续更新技能脚本时直接找到；它是给维护脚本者的约定，`SKILL.md` 不引用、不读取、不依赖它。
+
+`loop-review` 是跨宿主、跨代理的通用技能说明，不绑定 DSH 或任何具体 agent、模型、供应商或创建独立评审的工具名。调用约定写成：从用户原始消息中 `/loop-review` 后的第一个词读取 `plan` 或 `code`，不依赖任何宿主特有的参数替换占位符；`plan` 后可以跟一个显式目标：ticket 编号（如 `VZS-36`）、计划路径，或用自然语言明确说出的同一目标；`code` 不带范围目标。没有模式、模式不是这两个词或目标无法唯一确定时先询问，不猜测；不带目标的 `plan` 走 1.3 的默认选择规则。
+
+## 详细方案
+
+### 1. 新增 `.agents/skills/loop-review/` 技能包
+
+#### 1.1 元数据与结构
+
+- frontmatter：`name: loop-review`；`description` 写明这是对计划或当前未提交代码改动执行的评审循环，每版由全新、独立、只读的评审代理独立评审、另一名全新、独立、只读的评审代理复核，按证据处置修订直到同一版通过，代码模式默认只读、只有明确要求才修改。
+- 正文结构：`# loop-review` → 调用与模式 → 公共规则 → 计划模式（内含标题为 `### 1.5 计划选择脚本` 的小节，承载本计划 1.5 的共同行为契约）→ 代码模式。`SKILL.md` 不引用、不读取、不依赖 `scripts/AGENTS.md`。
+- 目录结构：`.agents/skills/loop-review/SKILL.md`、`README.md`、`scripts/AGENTS.md`、五份 `scripts/select_plan.*` 与 `tests/test_select_plan.py`；`scripts/AGENTS.md` 是脚本维护约定，不是面向使用者的文档。
+- 「调用与模式」写明：`/loop-review plan` 进入计划模式，不带目标时按 1.3 默认选择，带 ticket 编号或计划路径时显式指定；`/loop-review code` 进入代码模式，不接收评审范围目标。`plan` 与 `code` 以调用消息中的原词为准，不依赖内容被改写的占位符；无模式、未知模式或目标不明确时先问，不默认评审。并说明技能不绑定具体 agent、模型或宿主工具，独立评审用当前环境可提供的合适代理机制。
+
+#### 1.2 公共规则（两种模式一致）
+
+- 角色：评审员与复核员是两个不同角色、互不兼任，各由一名全新、独立、只读的评审代理承担。每轮都要新开与角色相称的独立上下文：不复用前轮成员，不共享作者本轮的推理或前轮评审意见；不得用作者自评或同一上下文里的角色扮演代替独立评审。技能不限定由哪一个 agent、模型、厂商或工具来执行，由当前环境按这些条件选用可用的独立评审机制；环境不能提供独立于作者的评审执行者时停下说明。作者是调用本技能的代理，负责核实发现、处置与修订。
+- 只读含义：可读文件、运行只读命令；不改被审文件、不写仓库或其他系统状态、不暂存、不提交、不推送、不调用写操作。临时文件只可放系统临时目录并清理；会写仓库缓存、测试产物或数据库的测试不在原工作区运行，改为报告未验证。评审期间作者不得改动被审对象。
+- 提示词自包含：只给本轮输入与评审要求，不预置结论、不暗示问题数量，也不附历史评审意见或作者倾向；复核员只拿到同一版输入与本轮评审员的完整意见，不给作者的解释。
+- 独立评审：评审员返回 `总体结论：通过 | 需修订`；发现用 `F<轮>-<序号>` 编号，逐条写级别（阻断/重要/次要）、位置、问题、要求怎么改和依据，并给出已核对范围与未验证项；无发现也给出结论、范围与未验证项。有阻断或重要发现时为「需修订」；次要发现可列出，由作者决定是否本轮处理。
+- 独立复核：即使首评无发现，也另由一名全新、独立、只读的评审代理复核。复核员逐条判定每项评审发现成立 / 部分成立 / 不成立并附依据，核对严重度与改法，抽查评审员声称已核对的事实，查是否漏掉阻断或重要问题。复核员自己的新发现用 `A<轮>-<序号>` 编号，级别、位置、问题、要求怎么改、依据等其余格式同评审发现。复核返回 `复核结论：通过 | 需修订`、逐条判定与依据、新发现、已核对范围与未验证项。
+- 作者处置：逐条读取证据并自行核对（必要时跑只读命令），标为采纳 / 部分采纳 / 不采纳；不采纳须有规则或源码依据，不能只凭偏好驳回。评审与复核结论不一致，或双方留下未决事项时，不当作通过；先核实，若仍需修改就按下一项处理；核实后无需修改也不以作者判断代替双通过：记录双方结论、依据与未决点并暂停交用户决定。成立且需要修改的发现应修订；只由次要问题引起的改动也按修订处理。次要发现是否本轮处理由作者决定；决定处理的成立发现属于需要修改，决定不处理的在处置记录写明理由。
+- 修订：只有已有用户授权修改时才实施（计划模式为按规则可写计划；代码模式须用户明确要求修改）。修订后的内容是新版本，按该模式规定形成固定版本，由两名全新独立评审代理重新评审与复核。同一版没有修改就不升级，也不为新版沿用旧版的「通过」。未获授权修订时停在处置记录并等用户指令，不以修订代替只读边界。
+- 结束与阻塞：成功 = 同一版评审、复核均为「通过」，作者确认没有未处理的阻断或重要问题，并记录每条发现的处置；汇报版本、轮数、每轮结论、实质修订与未验证项。暂停 = 需要用户决策、证据不足或无法核对、当前环境无法提供独立评审代理、用户要求停止或连续两轮未通过且没有实质进展；写明阻塞点，不声称通过，用户未明确要求时不自行恢复。轮数按一组评审加复核计；用户指定最少轮数时，达到前即使同一版双通过也继续：不升版，另由两名全新独立评审代理重评同一版；未指定时不凑轮数，也不跳过任何一方。
+
+#### 1.3 计划模式
+
+入口为 `/loop-review plan`。沿用原计划评审循环的边界与流程，不保留旧技能入口。`SKILL.md` 的计划模式开头先设标题为 `### 1.5 计划选择脚本` 的小节，写入本计划 1.5 的共同行为契约（TICKET 解析、TARGET 与帮助、默认候选、退出码与输出、只读限制）；不写只供维护者看的 1.7 约定或测试文件实现细节，也不引用 `scripts/AGENTS.md`。随后正文要求目标选择按该小节的共同契约，由当前环境可用的多语言选择脚本判定：一开始就用当前环境可用的实现运行（Python、Node.js、Bash、PowerShell 或 Windows `.bat`），给同一套参数；成功只采用 stdout 的唯一路径，非零退出就停下并向用户转告 stderr 的说明或候选列表，不另写一套启发式，也不调用评审代理。
+
+- **默认选择（`plan` 后没有目标）**：
+  - 只看当前工作区的 ticket 计划。脚本枚举 `docs/tickets/*/TICKET.md`，读工作区版本的 `- 当前计划：` 链接，取同 ticket 的 `plan/PLAN-<n>.md` 作为该 ticket 的最新计划。`当前计划：无` 跳过；TICKET 元数据缺失或格式错误、链接不指向本 ticket 的合法计划、目标文件不存在时报错退出，不算成 0 个候选，不静默跳过也不按目录编号最大补选。
+  - 「未提交」只看工作区最终内容相对 `HEAD`：当前计划路径在 `git diff --name-only -z HEAD -- docs/tickets` 或 `git ls-files --others --exclude-standard -z -- docs/tickets` 的输出里（未追踪，或与 `HEAD` 内容不同）。只在暂存区（index）有差异而工作区最终内容等于 `HEAD` 的不算。当前计划文件在工作区缺失或已删除时，按上一条对目标文件不存在报错：exit 1、stdout 空、stderr 给原因，不进入候选计数，也不当成候选少一个。
+  - 选择单位是 ticket：对每个有未提交当前计划的 ticket 只取它当前的那一份，同 ticket 其他旧 PLAN 即使也未提交也不参与计数或挑选。候选 ticket 恰好 1 个 → 评它的当前计划。候选 ticket 0 个 → 不启动评审，说明没有未提交的 ticket 当前计划并结束，不改评已提交计划或旧版。候选 ticket 2 个及以上 → 不启动评审，逐个列出 ticket 与当前计划路径，说明对象不唯一，并提示用 `/loop-review plan <ticket>` 指定后结束；不得按修改时间、编号或印象代选。
+  - 默认自动选择只覆盖 ticket 计划；里程碑计划不参与默认候选，须显式给出计划路径。
+- **显式指定目标**：`/loop-review plan <ticket>`（如 `/loop-review plan VZS-36`）只取该 ticket 的当前计划；`/loop-review plan <计划路径>` 只取该路径的计划，可指向 ticket 或里程碑计划（须是仓库中 `.../plan/PLAN-<n>.md` 且文件存在）。用户用自然语言明确说出的 ticket 或计划路径同样算显式指定。显式指定不走默认候选规则：不再看其他 ticket，也不要求所指定计划未提交，直接评指定版本并在输入中如实注明是否未提交。ticket 不存在、无当前计划或路径无效时说明并结束，不自动新建或另选。有效输入但另有未提交计划的其他 ticket 不影响显式目标。
+- 计划与代码同时被要求时分别得出结论，不混成一次评审。
+- 停在计划阶段：只有调用本技能的作者代理可在获授权时通过 ticket 或 milestone CLI 写入新计划及自动维护的元数据；其余仓库操作只读。不改源码、工单状态或目标版本，不写应用数据库或外部系统，不开始实现，不提交。评审通过不等于批准执行，须另等明确开始指令。
+- 开始前读约束索引、工单或里程碑、当前计划及相关源码。影响范围或验收的未定决策先问用户；未答写进计划「待确认事项」，不代选。选中当前计划后就直接评审该版，不为启动评审另起一版；没有计划且用户授权起草时，加载 ticket 或 milestone skill，经对应 CLI 写入 `PLAN-N` 并跑 `check`；不手改计划头、当前计划链接或评论。
+- 固定每轮输入：任务目标、计划路径、关联工单或里程碑、适用约束、Git 基线与工作区实际情况。默认选择时记下脚本返回的当前计划路径（按 1.5 的候选规则它是唯一候选 ticket 的当前计划）；显式指定时记下用户原话中的目标。工作区有未提交改动就如实写明，不当作已提交基线。
+- 评审覆盖：对照工单目标核对范围、步骤、验收、风险与恢复；核对计划声称的路径、符号、行号与行为是否与当前源码一致；找漏掉的约束或失败路径、不可验证的验收、自相矛盾、过度设计，以及与关联计划或仓库规则冲突的要求；分清已核对与无法核对或未验证。
+- 修订用 ticket 或 milestone skill 新增下一号计划（`ticket.py plan` / `milestone.py plan`，六节正文），保留旧版；新版开头写「本次相对上一版的修订」：采纳的发现编号与对应改动，部分采纳、不采纳的写明理由与依据；只有关联计划确实受影响时才修订它。写完跑对应 `check`。
+- 结束汇报当前计划路径、轮数、每轮结论、实质修订与未验证项，并明确仍在等待开始指令。
+
+#### 1.4 代码模式
+
+入口为 `/loop-review code`。
+
+**评审对象。** 当前工作区相对 HEAD 的全部未提交改动，仅此一种，不设范围。包括：
+
+- `git diff HEAD` 显示的 tracked 文件工作区最终内容差异（含已暂存和未暂存的共同结果，含新增、删除、修改）；以及
+- 所有未追踪且未被忽略的文件：逐个给出完整内容，不能只列路径；枚举用 `git ls-files -z --others --exclude-standard`。
+- 已提交的历史、其他分支、PR、未被忽略规则之外的忽略文件都不属于对象。暂存区与工作区的区分只作状态说明，不另作评审对象：评审看工作区最终内容；暂存区里可能是旧快照。
+- 工作区有无关改动或范围外文件时不能自行缩小 `W` 或对象，只能在评审中指出；要拆分评审须由用户先整理工作区。
+
+**开始前。**
+
+1. 在仓库根目录确认当前 `HEAD`，读取 `.agents/docs/rules/AGENTS.md` 及改动涉及子目录的 AGENTS.md；有关联工单或计划就一并读取，作为上下文。
+2. 固定本轮输入：用户请求（含是否明确要求修改代码）、关联工单/计划与验收、适用约束、HEAD 的完整提交 ID 与 tree ID、版本标识、工作区状态（`git status --short --untracked-files=all` 输出，能看出暂存状态）、完整 tracked diff、未追踪文件清单与每个文件的完整内容、作者声称已跑的验证命令与结果（如有）。`git diff` 展示用固定参数：`git -c core.quotepath=false diff --no-ext-diff --no-textconv --no-color --no-renames --binary --full-index HEAD --`。作者的声称不是独立验证。
+3. 版本标识写 `HEAD=<完整提交 ID>（tree <完整 tree ID>）; W=<完整 SHA-256 十六进制摘要>`。按下面算法算 `W`：
+
+   - 设 `P` 为 `git ls-files -z --cached --others --exclude-standard` 在仓库根目录输出的路径集合（以 NUL 分隔），去重后按路径原始字节的无符号升序排序；`exclude-standard` 保证未追踪文件与忽略文件遵循仓库忽略规则。
+   - 取 `HEAD` 的完整 commit ID 与 `HEAD^{tree}` 的完整 tree ID，构造字节串 `B`：先写 ASCII `loop-review-v1\nHEAD <commit>\nTREE <tree>\n`，再按 `P` 的顺序逐个追加记录。
+   - 每个路径 `p` 先写成字节序列 `p`（原样，不改换行或编码）。按不跟随符号链接的文件状态（`lstat`）取项：普通文件记 `F`，`data` 为完整原始字节，执行位取自身 `lstat` 的权限位，任一执行位（`0o111`）存在记 `x`，否则记 `-`；符号链接记 `L`，`data` 为链接目标的原始字节，执行位固定记 `-`，不取链接自身或目标；路径不存在（含工作区已删除）记 `M`，`data` 为空，执行位固定记 `-`，不保留 HEAD 或 index 的原有模式位。把 `TYPE`、`p` 的字节长度、`data` 的字节长度、执行位按 ASCII 十进制写成 `<TYPE> <len(p)> <len(data)> <x|->\n`，接着写 `p` 原字节、一个 NUL、`data` 原字节、一个 NUL。所有长度是字节数。规范记录示例：原为 `100755` 的 tracked 文件 `a` 被工作区删除时记 `M 1 0 -\n`，随后字节为 `a\0\0`；符号链接 `link` → `target` 记 `L 4 6 -\n`，随后字节为 `link\0target\0`。遇到目录、gitlink 或其他特殊类型就暂停，不猜编码（本仓当前无 submodule）。
+   - `W` = 上述整个 `B` 的小写十六进制 SHA-256。相同字节只产生相同 `W`；被审内容或 HEAD 有变化就产生新 `W`。实现和评审都不能用未固定的 diff 展示格式来计算 `W`。
+
+   每轮输入和汇报都带完整版本标识。评审员与复核员必须各自按同一算法从当前工作区独立重算 `W`，并在开始和结束时各比较一次；与收到的版本不一致就停止并报告「版本已变」，不评审混合版本，结论无效。作者按新内容重新固定版本并换两名全新独立评审代理重审。
+
+4. 评审期间作者不得修改被审文件。评审员可读当前工作树中的完整源码；只要重算的 `W` 仍一致，内容就由该版本固定。任何 tracked 内容、未追踪文件集合或内容、执行位或 HEAD 变化都是新版本，必须重新固定输入并换两名全新独立评审代理。
+
+**评审覆盖。** 对照用户请求、关联工单或计划和验收，核对改动是否实现预期、有无遗漏或范围外改动；检查正确性、边界与失败路径、回归、数据丢失或安全风险、资源清理、兼容性；读改动周围的完整源码；检查测试是否覆盖新行为与失败路径、断言是否有效、文档是否随行为更新；找过度设计、与仓库规则冲突处。位置写 `文件:行` 或 diff hunk 并附源码或 diff 依据；分清已核对与未验证。
+
+**写权限。**
+
+- 默认只读：用户只要求评审时，作者只处置与汇报，不改代码；有待修订发现就停在待处理并说明，等用户明确指令。
+- 用户明确要求「修到通过 / 改完再审」时，作者按证据采纳、部分采纳或不采纳，只改与发现相关、本次被审改动或关联工单范围内的代码、测试及随行为更新所需的文档，并跑相关验证；不得为消除发现删断言、跳过测试或降低验收；写明相对上一版改了什么、采纳了哪些编号与不采纳的依据。改完重新计算 `W` 形成新版本，回到两名全新独立评审代理重审的完整循环。需要超出范围或产品取舍时暂停问用户。
+- 无论是否获授权修改：不自动 `git add`、`git commit`、`git push`、改分支或历史、改工单状态；提交、合并、发布另需用户明确指令并遵守仓库规则。评审通过不等于批准暂存、提交、推送、合并或发布。若用户另行授权提交而使 HEAD 改变，按新 HEAD 重新固定版本，不能沿用旧通过。
+- 结束汇报版本标识、改动文件、轮数、每轮结论、发现处置、已跑验证与未验证项，并说明通过不等于批准提交或合并；如果暂存区仍是被审工作区之外的旧内容，也要明确提示。
+
+#### 1.5 计划选择脚本（多语言实现）
+
+`scripts/` 下提供同一行为契约的五个可运行入口：四份独立实现与一个 Windows `.bat` 转发入口，专门决定 `/loop-review plan` 本次评审哪份 plan。它们不评审计划、不创建或调用评审代理、不改计划或工单、不写文件或临时文件；Git 只用只读命令并按退出码判错，所有实现都不使用第三方依赖。入口与调用方式（后续维护约定见 1.7）：
+
+- `scripts/select_plan.py`：Python 3 独立实现（仓库的 macOS/Linux 环境用 `.venv/bin/python`，Windows 用 `.venv\Scripts\python.exe` 或 `python`）。只用 Python 标准库独立读取 TICKET 元数据并解析当前计划，不导入 `ticket_core` 或任何第三方包；入口设 `sys.dont_write_bytecode = True`，避免生成或更新 `__pycache__`。
+- `scripts/select_plan.js`：Node.js 18+ 实现，只用标准库，不写缓存。
+- `scripts/select_plan.sh`：Bash 实现，`#!/usr/bin/env bash`，兼容 macOS Bash 3.2 及 Linux/Git Bash；只用 Bash 内置、Git 与常见文本工具，不用 Bash 4+ 专有特性。
+- `scripts/select_plan.ps1`：PowerShell 实现，兼容 Windows 上的 Windows PowerShell 5.1 以及 Windows/macOS/Linux 上的 PowerShell 7+；不依赖外部模块，使用 UTF-8 BOM 或纯 ASCII 保证 5.1 下中文消息可读。
+- `scripts/select_plan.bat`：Windows 薄入口，用 `%~dp0` 找同目录的 `select_plan.ps1` 并以 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ... %*` 转发全部参数，`exit /b` 原样返回退出码；没有自己的候选逻辑，找不到 PowerShell 就明确报错（exit 1）。
+
+Python、Node.js、Bash、PowerShell 四份是独立实现，不互相调用；`.bat` 只调用 Windows 自带的 PowerShell。在仓库根目录使用当前环境可用的一个入口（TARGET 可省），各入口必须得到相同判定。
+
+macOS / Linux：
+
+```
+.venv/bin/python .agents/skills/loop-review/scripts/select_plan.py [TARGET]
+node .agents/skills/loop-review/scripts/select_plan.js [TARGET]
+bash .agents/skills/loop-review/scripts/select_plan.sh [TARGET]
+pwsh -NoProfile -File .agents/skills/loop-review/scripts/select_plan.ps1 [TARGET]
+```
+
+Windows（直接运行 `.ps1` 时显式加执行策略，或改用 `.bat`）：
+
+```
+.venv\Scripts\python.exe .agents\skills\loop-review\scripts\select_plan.py [TARGET]
+python .agents\skills\loop-review\scripts\select_plan.py [TARGET]
+node .agents\skills\loop-review\scripts\select_plan.js [TARGET]
+bash .agents\skills\loop-review\scripts\select_plan.sh [TARGET]
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .agents\skills\loop-review\scripts\select_plan.ps1 [TARGET]
+pwsh -NoProfile -ExecutionPolicy Bypass -File .agents\skills\loop-review\scripts\select_plan.ps1 [TARGET]
+.agents\skills\loop-review\scripts\select_plan.bat [TARGET]
+```
+
+Windows 默认的 PowerShell 执行策略可能拦截 `.ps1`；这时用带 `-ExecutionPolicy Bypass` 的显式调用或直接调用 `.bat`。本机没有 Windows 或 PowerShell；实施时若仍没有对应环境，只做静态核对并报告未实机验证。
+
+共同行为契约：
+
+- **TICKET 读取**：读 `docs/tickets/<ticket>/TICKET.md` 的工作区最终内容（UTF-8）。只取首个 `\n## ` 之前的元数据区；必须恰好有一行匹配 `^- 当前计划：(.*)$`（半角冒号），值去掉首尾空白。值为 `无` → 跳过；否则必须完整匹配 `\[PLAN-([1-9]\d*)\]\(plan/PLAN-\1\.md\)` 才能读出编号，且 `docs/tickets/<ticket>/plan/PLAN-<n>.md` 必须存在且不是目录。重复/缺失字段、格式不符、链接不是本 ticket 的合法计划、目标文件在工作区缺失或已删除，都是错误（exit 1），不静默当候选少一个，也不按最大编号补选。四份实现按这段同一规则各自解析，用同一套测试对照输出。
+- **TARGET 与帮助**：`-h` / `--help` 的优先级最高：argv 任一位置出现完整等于 `-h` 或 `--help` 的参数，就向 stdout 打印含可选 TARGET 与退出码含义的用法并 exit 0，不再检查其余参数，也不读仓库。没有这两种参数时，最多一个位置参数 TARGET；无 TARGET 即默认选择。未知选项、多余参数（包括第二个 TARGET）都是用法错误：exit 1、stdout 空、stderr 说明。帮助文本不要求各实现逐字相同。
+- **默认选择（无 TARGET）**：枚举 `docs/tickets/*/TICKET.md`，按上条逐 ticket 读取当前计划；TICKET 或当前计划无效、目标文件在工作区缺失或已删除即 exit 1，不进入候选统计。`当前计划：无` 跳过。一个 ticket 是候选，当且仅当它有当前计划，且该当前计划路径在 `git diff --name-only -z HEAD -- docs/tickets` 与 `git ls-files --others --exclude-standard -z -- docs/tickets` 的并集中（工作区最终内容相对 HEAD 有差异）。只在 index 有差异、工作区最终内容等于 HEAD 的不算。按 ticket 去重，每个 ticket 只看当前计划；同 ticket 其他旧 PLAN 即使也未提交不参与计数。恰好 1 个候选 → stdout 给该路径，exit 0。0 个 → exit 1，stderr 说没有未提交的 ticket 当前计划。多个 → exit 2，stdout 空，stderr 逐行列 `<ticket>: <path>` 并提示用 `/loop-review plan <ticket>` 指定，不按 mtime、编号或印象挑。
+- **TARGET 是 ticket 编号**（如 `VZS-36`）：须是单个安全目录名（非空、不为 `.`/`..`、不含 `/`、`\` 或 NUL，且 `docs/tickets/<target>/TICKET.md` 存在）；取该 ticket 当前计划，不看是否未提交，也不看其他 ticket。无 TICKET、编号不合法、`当前计划：无`、链接非法或目标文件不存在都 exit 1。
+- **TARGET 是计划路径**：先把 `\` 统一换成 `/`，再按 `/` 分段；只接受 `docs/tickets/<ticket>/plan/PLAN-<n>.md` 或 `docs/milestones/<version>/plan/PLAN-<n>.md`，其中 `<n>` 是非前导零的正整数、各目录段不是 `.`/`..`、不含空段；该文件必须存在且不是目录。返回这段仓库相对 POSIX 路径（所有平台都接受 `\` 作分隔，输出统一用 `/`）；不管它是否当前计划或未提交。其它路径、越出仓库或不存在都 exit 1。
+- **输出契约**：除帮助外，成功时 stdout 只有一行仓库相对 POSIX 路径（行尾换行随平台，调用者去掉尾随 CR/LF 得到路径）并 exit 0，stderr 为空；默认多候选 exit 2、stdout 空；其它失败 exit 1、stdout 空，stderr 给原因。`-h`/`--help` 按上条 exit 0，stdout 为用法文本（不要求与路径一行或跨实现逐字一致，但必须包含可选 TARGET 与退出码含义）。调用者只用退出码和 stdout 的路径行动：非零就不启动评审，不自行换算法、不从 stderr 猜路径，也不降级去评已提交当前版或旧版；帮助调用只展示用法，不启动评审。
+- **测试**：新增 `.agents/skills/loop-review/tests/test_select_plan.py`，用标准库 `unittest` 在临时目录建真实 Git 仓库（不碰当前仓库），用同一套用例调用每个可用实现并断言：无参数唯一候选、0 候选、两个 ticket 未提交时 exit 2 且 stdout 空、stderr 含两个 ticket 与指定提示；同 ticket 多个 PLAN 只按当前计划计；untracked、worktree 修改、只改 index；当前计划在工作区缺失或已删除 → exit 1、stdout 空、stderr 给原因（不当成少一个候选）；显式 ticket 的当前计划已提交仍成功且不受其他 ticket 影响；显式路径可非当前/已提交；非法 TICKET（重复/缺字段/坏链接）、`当前计划：无`、非法 path/ticket、未知选项、多余参数；`-h`、`--help`、`VZS-36 --help`、`--help VZS-36` 及 help 与未知选项同现均 exit 0 且 stdout 含用法与退出码含义（帮助任意位置优先、不再检查其他参数）；选择前后 Git 状态与工作区文件不变（只读）。每个用例对当前可用的 Python、Node.js、Bash、PowerShell 实现都跑一遍，结果都通过才算该可用实现通过；Windows 上另调用 `.bat`。测试驱动调用 Python 时用 `sys.executable`，Windows 调 `.ps1` 时加 `-NoProfile -ExecutionPolicy Bypass -File` 并另用 `.bat` 入口，不硬编码 `.venv/bin/python` 或 POSIX 路径。测试驱动只跳过本机确实没有的运行时的实现并列出未验证，不把跳过算通过、不用 mock 代替真实 Git、不要求各语言的 stderr 文案逐字相同。跨实现比较：非帮助用例逐项断言相同退出码；成功 stdout 逐字节为同一路径，失败（含默认多候选）stdout 为空；stderr 只断言语义所需内容。帮助文本不逐字比较，各实现只要求 exit 0、stdout 非空且含用法（可选 TARGET）与 0/1/2 退出码含义。
+
+#### 1.6 配套 README `.agents/skills/loop-review/README.md`
+
+新增面向使用者的说明文档，标题为 `# loop-review`。它解释这个技能是什么、为什么存在、怎么用、会怎样走流程；`SKILL.md` 仍是代理执行的规则来源，README 只作面向人的说明与索引，不复制整份规则、不另加流程或例外。README 写稳定的行为与限制，不写本次修订经过、轮次日志或开发对话。
+
+- **背景及原因**：原计划评审循环只服务计划；代码改动也需要同等的独立评审与复核。一次评审容易受单一视角影响，作者自评又有盲区，所以每轮让评审员与复核员由两个不同角色承担，另一名全新、独立、只读的评审代理复核，作者按证据处置，修订后重评，同一版双通过才结束。说明为什么要把这套循环泛化到代码，以及为什么技能不限定具体 agent，由当前环境提供满足独立上下文要求的评审执行者。
+- **用法**：说明 `/loop-review plan` 与 `/loop-review code` 各做什么；`plan` 后可显式给 ticket 编号或计划路径，不带目标时按上述默认规则（未提交的 ticket 当前计划，候选 ticket 恰好一个才评；0 个或多个不评，多个给指定提示）；多个 ticket 时用 `/loop-review plan <ticket>`；模式缺失或不明时先问。说明评审通过不等于获准开始实现或提交，结果汇报包含什么。给出选择脚本的用途、运行命令（列出 Python、Node.js、Bash、PowerShell 与 Windows `.bat` 的可用调用方式，不假设只有 Python）、成功路径输出及 0/1/2 退出含义、`-h`/`--help`（任意位置优先、exit 0，打印用法与退出码含义）；说明它是只读选择工具，不评审，各实现遵守同一契约。示例中的路径从仓库根目录起。
+- **流程**：逐步说明作者准备并固定输入 → 独立评审代理评审 → 另一名独立评审代理复核 → 作者逐条核实处置 → 在用户已授权修改时修订并形成新版本 → 两名全新的独立评审代理重评，直到同一版评审与复核都通过。写清通过门槛（没有未处理的阻断或重要问题、逐条处置记录）、评审 `F<轮>-<序号>` 与复核 `A<轮>-<序号>` 的用途、作者可以决定次要不改但决定改就按修订重审、评审与复核结论不一致或需用户决定时暂停、用户暂停后不自行恢复、每轮角色不能兼任或复用、作者不能自评、无法提供独立评审执行者时暂停。用角色描述，不写具体 agent、模型或宿主工具名。
+- **模式差异与边界**：计划模式只评审计划版本，停在计划阶段，只有获授权时由作者用计划 CLI 写下一版，通过不等于批准开始实现。代码模式评审当前工作区相对 HEAD 的全部未提交改动（tracked diff 与未追踪非忽略文件的完整内容），用 `W` 固定内容版本；默认只读，只有用户明确要求才修改代码，改后换两名全新的独立评审代理重审；不自动暂存、提交、推送或合并；不包含 PR 或提交范围。给出文件指引：`SKILL.md` 是完整规则，`select_plan.py`、`select_plan.js`、`select_plan.sh`、`select_plan.ps1` 是遵守同一契约的四份独立实现，`.bat` 只是转发 `.ps1` 的入口（只选择计划），`tests/test_select_plan.py` 验证各实现的选择规则，`scripts/AGENTS.md` 是后续维护约定（改任一选择实现或契约须同步全部实现、测试与文档）。
+
+#### 1.7 脚本维护约定 `.agents/skills/loop-review/scripts/AGENTS.md`
+
+在技能脚本目录内置 `AGENTS.md`，标题 `# loop-review scripts`。它面向后续修改这些脚本的人（含代理），只说明必须遵守的同步修改约定与验证步骤；唯一规范契约是 `../SKILL.md` 计划模式内标题为 `### 1.5 计划选择脚本` 的小节，`../tests/test_select_plan.py` 只是可执行验证，不是另一份规范。本文件只写维护约定，不写第二套规则。`../README.md` 的文件指引提到它；`../SKILL.md` 不引用、不读取、不依赖本文件，避免把给维护者的约定带进执行规则。
+
+- **范围**：进入 `scripts/`，或改 `../tests/test_select_plan.py`、`../SKILL.md` 的计划选择规则、`../README.md` 的脚本用法之前先读它。列出的五个入口遵守同一契约；其中 `select_plan.py`、`select_plan.js`、`select_plan.sh`、`select_plan.ps1` 是四份独立实现，`.bat` 是只转发 `.ps1` 的入口，不是独立实现。
+- **一处变化，全部同步**：修改任一 `select_plan.*`（包括行为等价的翻译、重构、注释或格式改动），或选择契约、测试、README 的脚本用法时，都须在同一次改动中检查并同步四份独立实现、`.bat` 入口、`../tests/test_select_plan.py`、`../SKILL.md` 与 `../README.md` 的相关段落；不得以“未改变输出”或“仅文档修改”为由只改一处。即使从文档或测试发现契约变化，也反向检查全部实现。不得只改某一种语言、留下旧版规则或让文档与实现分叉。新增或删除一个 `select_plan.<ext>` 入口时，同次更新清单、其余实现所需契约测试、SKILL 与 README 的调用方式；新增入口必须遵守 1.5 共同契约而不是另起规则。不得使用第三方依赖或把只读选择工具改为写文件、写 git 状态。
+- **改动后验证**：按 1.5 的同一套 unittest 逐项运行所有当前可用的实现（覆盖默认与显式目标、退出 0/1/2、非法 TICKET 与路径、缺失或删除的错误语义、帮助优先级、参数错误、只读性）；缺运行时只可记为未验证，不得用 Python 的结果代替全部；某个可用实现失败就停下修复。再在仓库根用每个可用入口跑 `--help` 与当前仓库一个带当前计划的 ticket 编号和该计划路径（不依赖固定版本号）。实现保持只读、无第三方依赖及 1.5 的版本与平台限制；`.bat` 继续只转发 `.ps1`，不复制判定逻辑。
+- **维护边界**：本文件只写更新脚本时应同时改什么与怎样验证，不另立或改写 1.5 的行为。`SKILL.md`、`README.md`、`scripts/AGENTS.md` 不得互相矛盾，也不得提已删除的旧入口；不保留旧入口。
+
+### 2. 删除 `plan-review-loop` 旧入口
+
+`plan-review-loop` 不再保留。删除 `.agents/skills/plan-review-loop/SKILL.md`，若目录已空一并删除 `.agents/skills/plan-review-loop/`。不改写成兼容或指针文件，不在 `loop-review` 的 `SKILL.md`、README 或根 README 中提旧入口或旧触发词；用户要求的是移除这个技能，不再维护双入口。历史计划、工单评论里已有的旧名字保持原样，不改旧文档。根 `README.md` 的旧索引行改为指向 `loop-review` 的新行（见 3）。验收在交付的技能与 README 中检索 `plan-review-loop` 应无命中，旧技能目录不存在。
+
+### 3. README 索引
+
+只改 `README.md:95` 一行：
+
+旧行：
+
+```
+| [计划评审循环](.agents/skills/plan-review-loop/SKILL.md) | 每版计划由独立评审员评审、另一名复核员复核，按证据修订直到同一版通过 |
+```
+
+新行：
+
+```
+| [评审循环](.agents/skills/loop-review/SKILL.md) | `/loop-review plan` 与 `/loop-review code`：每版计划或当前未提交代码由独立评审员评审、另一名复核员复核，按证据修订直到同一版通过 |
+```
+
+不新增「计划评审循环」行，不改其他 README 内容。
+
+### 4. 不做的改动
+
+- 不改 `.agents/docs/rules/AGENTS.md`（它是仓库约束索引，不是技能脚本约定）。
+- 不改业务源码、现有测试、现有 ticket/milestone CLI、工单状态或目标版本；不新增特定宿主的插件或界面按钮；不暂存、不提交。
+- 不新增 PR、提交范围、变更路径过滤或自动修到通过之外的接口。
+- 变更范围（除 CLI 自动维护的工单/计划产物）：新增 9 个文件——`.agents/skills/loop-review/SKILL.md`、`.agents/skills/loop-review/README.md`、`.agents/skills/loop-review/scripts/AGENTS.md`、`.agents/skills/loop-review/scripts/select_plan.py`、`.agents/skills/loop-review/scripts/select_plan.js`、`.agents/skills/loop-review/scripts/select_plan.sh`、`.agents/skills/loop-review/scripts/select_plan.ps1`、`.agents/skills/loop-review/scripts/select_plan.bat`、`.agents/skills/loop-review/tests/test_select_plan.py`；删除 1 个旧技能文件（连同空目录）`.agents/skills/plan-review-loop/SKILL.md`；修改根目录 `README.md` 的索引行。合计 11 个路径。不保留兼容入口、不新增其他脚本。只允许在 `.gitignore` 已忽略的 `.cache/loop-review/` 写原文备份、草稿与验证脚本，它们不是交付物。
+
+## 实施步骤
+
+1. 改写前把暂存区旧原文备份到被忽略目录：`.cache/loop-review/original-plan-review-loop-SKILL.md` 保存 `git show :.agents/skills/plan-review-loop/SKILL.md` 的 67 行全文，`.cache/loop-review/original-README.md` 保存暂存版 README（含第 95 行旧索引）；核对备份与当前 index 一致。`.cache` 被 `.gitignore:21` 忽略。
+2. 新建 `.agents/skills/loop-review/SKILL.md`，按 1.1–1.4 写全公共规则、计划模式、代码模式；计划模式内按 1.3 单列标题为 `### 1.5 计划选择脚本` 的小节，写全本计划 1.5 的共同行为契约（TICKET 解析、TARGET 与帮助、默认候选、退出码与输出、只读限制），不写测试实现细节，也不引用 `scripts/AGENTS.md`；写明角色通用、不写死 agent/模型/工具名、模式读取、计划开头按该小节用可用实现运行选择脚本并根据退出码行动、`W` 的逐字节编码。不写旧 `plan-review-loop` 入口提示。
+3. 新建 `.agents/skills/loop-review/README.md`，按 1.6 写背景及原因、用法、流程、两种模式差异与边界，列出多语言选择脚本调用方式；不写旧入口，不写开发经过，不绑定具体 agent。
+4. 新建 `.agents/skills/loop-review/scripts/AGENTS.md`，按 1.7 写脚本维护约定：位置与适用修改范围；修改任一 `select_plan.*`（含行为等价重构）或选择契约、测试、README 的脚本用法时，四份独立实现、`.bat` 入口、测试、SKILL 与 README 必须同次同步修改；写明唯一规范是 `../SKILL.md` 的 1.5 小节（计划模式内标题 `### 1.5 计划选择脚本`）、测试只是可执行验证；新增或删除入口的清单维护、改动后逐实现验证与边界；它是脚本更新约定，不另写一套规则，不提旧入口；`SKILL.md` 不引用或使用本文件。
+5. 新建 `.agents/skills/loop-review/scripts/select_plan.py`，按 1.5 实现共同契约；只用 Python 标准库独立读取 TICKET 并解析当前计划，不导入 `ticket_core` 或任何第三方包，只用只读 Git 命令，入口设 `sys.dont_write_bytecode = True`，不写文件。
+6. 新建 `.agents/skills/loop-review/scripts/select_plan.js`，按同一契约独立实现；只用 Node.js 标准库，不写文件。
+7. 新建 `.agents/skills/loop-review/scripts/select_plan.sh`，按同一契约实现；兼容 Bash 3.2，不写文件。
+8. 新建 `.agents/skills/loop-review/scripts/select_plan.ps1`，按同一契约实现；兼容 Windows PowerShell 5.1 和 PowerShell 7，不写文件。
+9. 新建 `.agents/skills/loop-review/scripts/select_plan.bat`，只作为 Windows 转发入口调用同目录 `.ps1`，透传参数与退出码；找不到 PowerShell 就明确报错并 exit 1。
+10. 新建 `.agents/skills/loop-review/tests/test_select_plan.py`，按 1.5 的测试清单在临时 Git 仓库覆盖各分支与只读性，对每个可用实现（Python、Node.js、Bash、当前可用 PowerShell；Windows 上包括 `.bat`）运行同一套用例，不修改当前仓库。
+11. 删除 `.agents/skills/plan-review-loop/SKILL.md`；若其目录为空，一并删除该目录。不创建替代的旧入口文件。
+12. 更新根 `README.md:95` 的索引行（见 3）。
+13. 验证：
+   - 检查新技能 frontmatter、README 标题与结构、`SKILL.md` 的计划模式内有标题为 `### 1.5 计划选择脚本` 的小节并承载完整共同契约且全文不引用 `scripts/AGENTS.md`、`scripts/AGENTS.md` 存在且位于脚本目录、相对引用 `../ticket/SKILL.md`、`../milestone/SKILL.md`、`scripts/select_plan.*` 等路径存在；新正文没有 `$ARGUMENTS` 或某个宿主的参数替换机制依赖；`SKILL.md`、README 没有旧入口或旧触发词；`.agents/skills/plan-review-loop` 已不存在；根 README 的旧索引行和旧链接已没有，新链接指向现存的 `loop-review/SKILL.md`。
+   - 检查新技能正文、README、`scripts/AGENTS.md`、五个选择入口、测试没有绑定具体 agent/模型/宿主工具名（检索 `DSH|subagent|fork|claude|gpt|gemini` 应无命中）；独立评审与复核只写成角色、独立上下文、只读行为与环境不可用就暂停。
+   - 核对 README 按 1.6 覆盖背景及原因、用法（两个入口、默认与显式 plan、选择脚本的各个实现及退出）、流程（独立评审、复核、作者处置、修订重审、同一版双通过、暂停）、两种模式差异与边界及文件索引；检查默认/显式规则、退出码与 SKILL 一致；它不逐条复制 SKILL，也不把开发经过写成说明；文件指引提到 `scripts/AGENTS.md` 的脚本维护约定。
+   - 核对 `scripts/AGENTS.md` 按 1.7 写明适用修改范围、任一 `select_plan.*`（含行为等价重构）或选择契约、测试、README 脚本用法的变化都触发同次同步、新增或删除入口时更新清单与调用方式、改动后逐实现验证与只读边界；写明 SKILL.md 的 1.5 小节是唯一规范、测试只是可执行验证；不复制第二套规则；核对 `SKILL.md` 全文不引用或使用它。
+   - 逐条比对备份的旧技能与 `loop-review` 的计划模式，确认没有丢失计划阶段边界、修订与结束规则；确认公共规则写清次要发现由作者决定是否本轮处理、决定处理后成立发现按修订升级；确认 `A` 新发现与评审发现同格式。
+   - 多语言一致：先确认实施时实际可用的运行时。当前环境已知 Node.js 22.23.2、Bash 3.2.57；没有找到 `pwsh`/`powershell`。对每个可用入口在仓库根只读运行三次（不带 TARGET、`VZS-36`、`docs/tickets/VZS-36/plan/PLAN-8.md`），stdout 去掉末尾换行后应恰为 `docs/tickets/VZS-36/plan/PLAN-8.md`、exit 0、stderr 空，运行前后 `git status --short --untracked-files=all` 相同。在 Windows 上按 1.5 的平台命令与路径执行（`.venv\Scripts\python.exe` 或 `python`，不是 `.venv/bin/python`）。PowerShell / Windows `.bat` 若实施时仍无对应运行时，不伪称跑过，报告未实机验证；不因 Python 通过就宣称全部语言通过。
+   - 在 macOS/Linux 跑 `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s .agents/skills/loop-review/tests -p 'test_select_plan.py' -v`，Windows 在同等设置下用 `.venv\Scripts\python.exe -B` 或 `python -B` 跑同一条命令，逐实现看结果：Python、Node.js、Bash 及当前可用 PowerShell 必须全部通过（Windows 上还有 `.bat`）；缺少运行时的实现只可 skipped 并列明未验证，不能把 skipped 或只跑 Python 当作多语言全通过。测试须在临时目录的真实 Git 仓库覆盖 1.5 的 untracked、worktree 修改、只看 index、缺失/删除、多候选、显式目标、非法输入和只读性；运行前后不应新增或修改仓库文件。
+   - 做一次只读的实现前演练：按 1.4 的 `W` 算法对当前工作区连算两次取相同值；在 `.cache/loop-review/` 临时构造普通文件、未追踪文件、符号链接、路径缺失以及原为可执行的 tracked 文件被删除的孤立小样本，确认 F/L/M 记录头与字节边界（尤其 `L` 与 `M` 的执行位为 `-`）、改动样本字节会改变结果。演练脚本只放 `.cache/loop-review/`，不进入交付物；不要为测试 `W` 而改正式文件。
+   - 用分层命令核对 Git 状态：`git status --short --untracked-files=all`、`git diff --name-only HEAD`、`git diff --cached --name-only`、`git ls-files --others --exclude-standard`、`git diff --check`。预期工作区中旧技能为 `AD`（index 仍是原 67 行新增、工作区已删）、根 `README.md` 为 `MM`（index 仍是旧索引行），`.agents/skills/loop-review/` 下 9 个新增文件为 `??` 未追踪；逐一核对 11 个目标路径的最终状态（新增 9 文件内容、README 修改、旧技能删除），不只看 `git diff --stat`。除这 11 个路径及工单/计划产物外没有其它源码或测试改动。保留原有暂存快照与未暂存改动，不执行 `git add`、`git commit`。
+   - 运行 `.venv/bin/python .agents/skills/ticket/scripts/ticket.py check` 通过。
+   - 用文件搜索核对交付的技能与 README 中没有 `plan-review-loop` 或旧触发词；历史工单和旧计划中的文字不要求清除。再检索新技能正文没有把 PR、提交范围或路径过滤当作入口。
+14. 停下汇报改动与验证结果：说明旧 `plan-review-loop` 已删除；暂存区仍保留改动前的新增旧技能全文与旧 README 行，所以会出现 `AD .agents/skills/plan-review-loop/SKILL.md` 与 `MM README.md`，9 个新文件未追踪。提交前须由用户明确决定并执行暂存修改与清理 index（例如由用户确认 `git restore --staged .agents/skills/plan-review-loop/SKILL.md`，并把十个新增/修改的目标文件纳入暂存）；本计划不执行也不授权 `git add`、`git commit`。汇报实际跑过哪些实现、哪些因没有运行时未验证。本计划不授权实施或提交。技能说明由宿主的发现机制加载，脚本由路径直接运行；当前宿主是否立即发现新增技能由它的加载/缓存机制决定，不把这一点当作文本交付失败；验收检查内容、引用与删除，汇报时如实提示需实际调用验证。
+
+## 详细验收标准
+
+1. `.agents/skills/loop-review/SKILL.md` 存在，frontmatter `name: loop-review`，description 同时提到计划与当前未提交代码、独立评审、复核、同一版通过、代码默认只读。
+2. 技能明确两种入口与参数：`/loop-review plan` 进入计划模式（无目标按 1.3 默认选择，带 ticket 或计划路径是显式目标）；`/loop-review code` 进入代码模式且不接受范围目标；从用户消息的原词读取 `plan`/`code`，不依赖 `$ARGUMENTS` 或某个特定宿主的参数替换；无模式、未知模式或无法解析时才先问，不默认评审；计划与代码同时被要求时分开得出各自结论。
+3. 公共循环规则完整：每轮独立评审与独立复核各由全新、独立、只读的评审代理承担、互不兼任、不复用；与作者及前轮评审上下文隔离（不能以作者自评或同上下文角色扮演代替）；提示词自包含不预置结论；评审用 `总体结论` 与 `F<轮>-<序号>`，复核用 `复核结论` 与 `A<轮>-<序号>`，新发现与评审发现同格式（级别、位置、问题、要求怎么改、依据），另报已核对与未验证项；作者逐条处置且不采纳有依据；结论不一致或未决不当作通过；修订即新版本并由两名全新独立评审代理重审；同一版双通过才结束；暂停条件和最少轮数约定保留；用户暂停后不自行恢复；「次要发现可列出，由作者决定是否本轮处理」保留，决定处理时成立发现须修订，只由次要问题引起的改动也升级重审；不能提供独立评审执行者时暂停。
+4. 计划模式规则无遗漏：停在计划阶段、仅调用技能的作者代理在获授权时用计划 CLI、其余只读、不改源码/工单状态/目标版本、不开始实现不提交、通过不等于批准执行、旧计划保留、修订写「本次相对上一版的修订」、写完跑 `check`；默认与显式对象选择按第 2、13、15 条。原 `plan-review-loop` 的有用规则由 `loop-review` 保留，不要求旧入口文件存在。
+5. 代码对象唯一定义为当前工作区相对 HEAD 的全部未提交改动：`git diff HEAD` 的 tracked 工作区最终差异，加上所有未追踪且未忽略文件的完整内容（枚举命令 `git ls-files -z --others --exclude-standard`）；不含已提交历史、PR 或指定范围，不可自行缩小；暂存区旧快照不算被审对象；不得只列未追踪文件名。
+6. 代码版本可固定、可重算、会传播：版本标识含 HEAD 完整提交与 tree ID 和 `W`；`W` 的算法符合 1.4 的字节编码（`loop-review-v1` 头、HEAD/TREE、按路径原始字节排序、`F`/`L`/`M` 与可执行位：`F` 取自身 `lstat` 的任一执行位，`L` 与 `M` 固定 `-`；字节长度、NUL 分隔、未跟随符号链接、SHA-256 小写十六进制），不含 diff 展示格式。规范示例：原 `100755` 的 tracked 文件 `a` 删除后记 `M 1 0 -\n` 后接 `a\0\0`；符号链接 `link`→`target` 记 `L 4 6 -\n` 后接 `link\0target\0`。每轮输入与汇报带完整版本标识；评审员与复核员各自从当前工作区独立重算且开始、结束各比较一次，不一致停止并报「版本已变」，不把结论用于新内容；作者重新固定版本并换两名全新独立评审代理重审。
+7. 固定输入完整：用户请求与是否明确要求修改、关联工单或计划与验收、适用约束、HEAD commit/tree、工作区状态（能看出暂存状态）、固定参数 tracked diff、未追踪文件清单与逐份完整内容、作者声称的验证；作者声称不是独立验证；评审员可读完整源码但只以重算一致的版本为准；不把未提交改动当作已提交基线。
+8. 代码评审覆盖正确性、边界与失败路径、回归、数据丢失或安全、资源清理、兼容性、完整上下文、测试断言与失败路径、文档同步、过度设计与仓库规则；发现写 `文件:行` 或 diff hunk 并附依据。
+9. 代码模式写权限：默认只读，只处置和汇报；只有用户明确要求修改时才可改代码、测试及随行为更新的文档，范围限发现相关及被审/工单范围，不降验收；改完重算版本并重审；不自动 `git add`、`git commit`、`git push`、改分支/历史/工单状态；通过不等于批准提交、合并或发布；若用户另行授权提交使 HEAD 改变，按新 HEAD 重新固定版本，不沿用旧通过。结束汇报版本、文件、轮数、结论、处置、验证与未验证项以及暂存区旧内容风险。
+10. 旧入口已删除：`.agents/skills/plan-review-loop/SKILL.md` 不存在，`.agents/skills/plan-review-loop/` 目录不存在；交付的 `loop-review/SKILL.md`、README、根 README 中没有 `plan-review-loop` 或旧「计划评审循环」入口/链接，不创建兼容或指针文件。历史计划及工单评论里已有的旧称不算现行引用。
+11. 根 `README.md` 只把第 95 行改为 `[评审循环]` 指向 `.agents/skills/loop-review/SKILL.md`，描述点名 `/loop-review plan` 与 `/loop-review code` 并覆盖计划与代码；不再有旧「计划评审循环」行或指向旧技能目录的链接；`README.md` 其它行未改；相对链接目标都存在。新技能正文不以 PR、提交范围或路径过滤为入口。
+12. 验证可核对：分层 Git 命令能看到工作区、暂存区、未追踪文件（`git diff --name-only HEAD`、`git diff --cached --name-only`、`git ls-files --others --exclude-standard`、`git status --short --untracked-files=all`、`git diff --check`）；`W` 算法经 `.cache/loop-review/` 的孤立样本演练能做普通文件、未追踪文件、符号链接、缺失、删除可执行 tracked 文件与字节变化，并覆盖 F/L/M 规范记录头（L、M 的执行位为 `-`）；逐一核对 11 个目标路径的最终状态（9 个新增文件、根 README 修改、旧技能删除），除这 11 个路径及工单/计划产物外没有源码或测试改动；`.venv/bin/python .agents/skills/ticket/scripts/ticket.py check` 退出 0；未执行 `git add` 或 `git commit`；备份 `.cache/loop-review/original-plan-review-loop-SKILL.md` 与原 index 的 67 行旧全文一致，`.cache/loop-review/original-README.md` 有旧 README 行；汇报明确 index 还留旧快照（`AD` / `MM`）、新 skill 目录未追踪、提交前需用户明确处理暂存与 index。
+13. `/loop-review plan` 默认目标符合用户约定：从各 ticket 工作区 `TICKET.md` 的 `- 当前计划：` 取当前 PLAN 作为最新计划；只有当前计划的工作区最终内容相对 `HEAD` 未提交的 ticket 才算候选（未追踪或内容不同；只暂存有差异而工作区等于 `HEAD` 不算），同 ticket 其他旧 PLAN 未提交也不改选。ticket 的当前计划目标文件在工作区缺失或已删除时报错（exit 1、stdout 空、stderr 给原因），不进入候选统计、不当成候选少一个。候选 ticket 恰好 1 个才评它的当前计划；0 个或 2 个及以上都不启动评审代理并结束，多个时列出 ticket 与当前计划路径并提示 `/loop-review plan <ticket>` 指定。默认只选 ticket 计划，里程碑需显式路径。显式 `<ticket>` 取该 ticket 当前计划，不要求是否未提交、不看其他 ticket；显式计划路径评该份计划；目标无效时说明并退出。
+14. 通用性：新技能正文、README、`scripts/AGENTS.md`、五种选择脚本与测试不绑定 DSH、具体 agent、模型、供应商或特定宿主的创建评审/参数替换机制，不出现 `subagent`、`fork` 等工具名；评审/复核只要求角色互斥、每轮全新独立上下文、只读行为，由当前环境可选的代理机制实现，不能提供就暂停，不以自评代替；替换 agent/宿主不需要改规则。入口仍按用户原话识别 `/loop-review plan` 与 `/loop-review code`。
+15. 多种选择脚本实现完整且同契约：`.agents/skills/loop-review/scripts/` 下有 `select_plan.py`（Python 3，仅标准库，独立读取 TICKET 并解析当前计划，不导入 `ticket_core` 或任何第三方包，入口设 `sys.dont_write_bytecode = True`）、`select_plan.js`（Node.js 18+，仅标准库）、`select_plan.sh`（Bash 3.2+/Linux/Git Bash，无 Bash 4+ 专有特性）、`select_plan.ps1`（Windows 上 Windows PowerShell 5.1 与 Windows/macOS/Linux 上 PowerShell 7+）、`select_plan.bat`（Windows 薄转发到同目录 `.ps1`，`%~dp0` 定位，透传参数并用 exit /b 返回退出码，无独立判定逻辑）。四份独立实现不互相调用，五个入口都只读、不写文件或缓存、不调用评审代理。`-h`/`--help` 在 argv 任一位置出现即向 stdout 打印含可选 TARGET 与退出码含义的用法并 exit 0，不再检查其他参数；未出现时最多一个位置参数 TARGET，未知选项、多余参数 exit 1、stdout 空。无 TARGET 时读 `docs/tickets/*/TICKET.md` 工作区内容并取 `当前计划`：元数据只取第一个 `## ` 前，`- 当前计划：` 必须恰好一行，值 `无` 跳过，否则完整匹配 `[PLAN-N](plan/PLAN-N.md)`（N 非前导零）；链接/字段无效或当前计划目标文件在工作区缺失/已删除时报错（exit 1、stdout 空、stderr 给原因），不静默减候选。只把当前计划工作区最终内容相对 HEAD 未提交的 ticket 计为候选（路径在 `git diff --name-only -z HEAD -- docs/tickets` 与 `git ls-files --others --exclude-standard -z -- docs/tickets` 并集中），只在 index 有差异而工作区等于 HEAD 不算；同 ticket 旧 PLAN 不计；1 个候选 stdout 一行相对路径、exit 0、stderr 空；0 个 exit 1，多个 exit 2 且 stdout 空、stderr 列 ticket 与 plan 路径并给指定提示。显式 ticket 只接受单个安全目录名且存在 TICKET；显式计划路径先统一 `\` 为 `/`，只接受 ticket/milestone 的现存 `plan/PLAN-<n>.md`，输出 `/`；所有非帮助失败 stdout 空、stderr 给原因；`-h`/`--help` 按前述最高优先 exit 0；未知选项/多余参数 exit 1。
+16. 选择脚本测试：`.agents/skills/loop-review/tests/test_select_plan.py` 用标准库 unittest 在临时真实 Git 仓库（不改当前仓库）用同一套用例驱动每个可用实现，覆盖 1.5 的 unique/zero/multi、当前版与旧版、untracked/修改/仅 index、当前计划缺失或删除（exit 1、stdout 空、stderr 给原因）、显式 ticket/路径、非法 TICKET/路径、未知选项/多余参数、`-h`/`--help`（含 `VZS-36 --help`、`--help VZS-36` 及 help 与未知选项同现）、只读性；非帮助用例对当前可用的 Python、Node.js、Bash、PowerShell 实现逐项断言相同退出码、成功 stdout 路径相同、失败 stdout 为空，stderr 只断言语义所需内容（不要求文案逐字相同）；帮助用例不逐字比较文本，只断言 exit 0、stdout 非空且含用法（可选 TARGET）与 0/1/2 含义；Windows 上还调用 `.bat`。在 macOS/Linux 跑 `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s .agents/skills/loop-review/tests -p 'test_select_plan.py' -v`；Windows 在同等设置下用 `.venv\Scripts\python.exe -B` 或 `python -B` 跑同一条命令。测试驱动调用 Python 时用 `sys.executable`，Windows 调 `.ps1` 时加 `-NoProfile -ExecutionPolicy Bypass -File` 并另用 `.bat` 入口，不写死 `.venv/bin/python` 或 POSIX 路径。当前可用的 Python、Node.js、Bash 等实现必须全部通过；没有运行时的实现只允许 skip 并明确记录未验证，不能把 skip 或只跑 Python 算全部通过。另在真实仓库用每个可用入口（无参数、`VZS-36`、`docs/tickets/VZS-36/plan/PLAN-8.md`）都输出同一路径、exit 0、stderr 空且不改变 git status。
+17. 新技能自带 README：`.agents/skills/loop-review/README.md` 存在，标题 `# loop-review`，讲清背景及原因（为什么计划与代码共用独立评审与复核循环、为什么评审与复核分开且每轮换新、为什么泛化为通用 skill）、用法（`/loop-review plan` 与 `/loop-review code`、plan 默认与显式目标、多 ticket 退出及指定举例、按平台给出 Python/Node.js/Bash/PowerShell/Windows `.bat` 选择脚本调用及退出含义：macOS/Linux 的 `.venv/bin/python`、Windows 的 `.venv\Scripts\python.exe`/`python`，Windows 直调 `.ps1` 要 `-ExecutionPolicy Bypass` 或推荐 `.bat`；通过不等于授权）、流程（固定输入、独立评审、独立复核、作者处置、获授权后修订再重审、同一版双通过、暂停条件）和两种模式差异与边界及文件指引（列出四份实现、`.bat` 入口、测试与 `scripts/AGENTS.md` 维护约定）；不提已删除的 `plan-review-loop`；与 SKILL 不矛盾，不逐条复制规则，不写开发经过，不绑定具体 agent/模型/宿主；相对链接/路径存在。
+18. 多语言一致性可复核：测试输出逐实现列出结果；Python、Node.js、Bash 在当前 `node 22.23.2` / `bash 3.2.57` 环境下全部通过；PowerShell 5.1/7 与 Windows `.bat` 在其可用环境用同一测试通过，当前环境没有 `pwsh`/`powershell`/Windows 时以静态核对与明确未验证汇报，不伪称通过；若某实现可用但行为与契约不符，验收不通过，不放宽容差掩盖分歧。
+19. `.agents/skills/loop-review/scripts/AGENTS.md` 存在且标题与位置符合 1.7：它是脚本维护约定，不是第二套规则。内容写明适用修改范围（scripts/ 与测试、SKILL、README 的脚本用法段落）；修改任一 `select_plan.*`（含行为等价重构），或选择契约、测试、README 的脚本用法，都须在同一次改动中检查并同步四份独立实现、`.bat` 入口、测试、`SKILL.md` 与 `README.md`，不得以未改变输出或仅文档修改为由只改一处；写明唯一规范是 `../SKILL.md` 计划模式内标题为 `### 1.5 计划选择脚本` 的小节、`../tests/test_select_plan.py` 只是可执行验证；写明改动后逐实现验证、新增或删除入口要更新清单与调用说明、保持只读与平台限制；README 文件指引提到它，三份文档不矛盾，且不写旧入口；`SKILL.md` 全文不引用、不读取、不依赖 `scripts/AGENTS.md`。
+20. `.agents/skills/loop-review/SKILL.md` 的计划模式内存在标题为 `### 1.5 计划选择脚本` 的小节，载有本计划 1.5 的完整共同行为契约（TICKET 解析、TARGET 与帮助、默认候选、退出码与输出、只读限制），且与本计划 1.5、验收 15/16 的预期以及 `scripts/AGENTS.md` 所指的 1.5 一致；`SKILL.md` 不引用、不读取、不依赖 `scripts/AGENTS.md`。
+
+## 风险与恢复方式
+
+- 保留旧 `plan-review-loop` 会继续被发现或链到已取消的旧规则 → 按用户要求删除其 SKILL 与空目录，不建兼容指针，`loop-review` 的 SKILL、README 与根 README 都不再提旧名；验收检查目录不存在、交付文件无旧引用；历史计划与评论不改。
+- 用户只说 `/loop-review` 或模式写错被当成某种模式 → 正文要求先问，不默认；`/loop-review plan` 不带目标则按 1.3 默认选择；README 点名两个入口。
+- 多个 ticket 都有未提交当前计划时自作主张选一个 → 默认不派评审，列出 ticket 与计划路径并退出，提示 `/loop-review plan <ticket>` 指定；只有显式 ticket 或计划路径才评单份计划。同一 ticket 有多个未提交旧 PLAN 时只取 `TICKET.md` 的当前计划，不按修改时间或目录最大编号挑。
+- 显式指定仍被未提交条件或其他 ticket 拦住，或把暂存区旧快照当未提交 → 显式 ticket 取该 ticket 当前计划，不看其他 ticket，也不要求是否未提交；显式计划路径直接评该份计划。默认以工作区最终内容相对 HEAD 判断未提交，只在 index 有差异不算；显式指定可评已提交计划。
+- 代码模式被误读为默认可写或可提交 → 明文写默认只读、修改须明确指令、通过不等于批准合并；所有 git 写操作需用户明确指令并遵守仓库规则；未获授权时只记录处置。
+- 同一 HEAD 下工作区内容可任意不同，或评审中途被改 → 用全文件内容清单的 `W`（含未追踪完整内容、类型与执行位）固定；评审员与复核员独立重算并在开始/结束比较，不一致停止并按新版本重审；只读要求禁止写缓存，避免自己造成漂移。
+- `W` 依赖 diff 展示配置或漏掉未追踪内容 → `W` 由原始文件字节与类型直接构造，不用 diff 输出；未追踪文件由 `git ls-files --others --exclude-standard` 枚举并逐个写完整内容；普通文件、符号链接、缺失都有记录：F 用自身 lstat 的任一执行位，L/M 的 x 固定为 `-`；给出删除可执行 tracked 文件与符号链接的规范示例，实施前演练覆盖。
+- 暂存区仍是旧快照，用户只提交暂存内容会漏掉修订 → 代码模式评审看工作区最终内容，结束汇报和本计划实施步骤都提示暂存区状态；提交前须由用户明确暂存相关文件，不自动 `git add`，不宣称 index 可长期取回原文。
+- 工作区有无关改动时自行缩减范围会漏审或伪称通过 → 本版不设范围，评审覆盖整个工作区未提交改动；有无关改动就在发现中指出，由用户决定先整理或另开评审，不能静默忽略。
+- 只读评审跑测试会写缓存、产物或数据库并改变 `W` → 只运行不写状态的检查；会写仓库的测试不运行，在未验证项写明；临时文件只放系统临时目录并清理。
+- 修订可能越出被审范围 → 只改与发现相关、被审改动或工单范围内的代码、测试和随行为更新的文档；超范围或需产品取舍时暂停询问；不降验收。
+- 技能是说明文档，结构检查不能证明当前会话能立即发现它 → 不同宿主可能缓存技能目录或用不同的加载方式；验收检查文本格式、引用与旧入口已删除，不把「当前会话马上出现新条目」当作验收，后续由用户实际调用验证。
+- 旧技能全文仍在 index，工作区删掉后若只暂存新文件会把旧技能再次带进提交 → 改前把旧全文与暂存版 README 备份到被忽略的 `.cache/loop-review/`，结束时明确 `AD .agents/skills/plan-review-loop/SKILL.md` 与 `MM README.md`、九个新文件未追踪；提示用户另需清理 index（例如用户确认后的 `git restore --staged .agents/skills/plan-review-loop/SKILL.md`）并把十个新增/修改文件纳入暂存；不自动执行 `git add`、`git commit`。
+- 评审可能拖延或用户暂停 → 当前环境无法提供独立评审代理或用户要求暂停就停下说明；不自行恢复；连续两轮未通过且没有实质进展按暂停处理。
+- 把通用技能写成 DSH 专用或指定某个 agent/工具 → 正文只写角色能力与执行条件，不写具体 agent 名、模型、供应商、`subagent`/`fork` 工具名或宿主参数替换；验证时检索新技能、README、脚本、测试中的这些绑定，发现就改掉。当前环境不能提供独立评审执行者时暂停，不固定要求某个 agent。
+- 选择脚本与技能文字各说各话，或脚本误把错误/旧版当候选 → 选择行为以 1.5 的输出契约为准并配 unittest；默认对无效 TICKET/链接/目标文件（包括当前计划在工作区缺失或已删除）报错（exit 1、stdout 空）而不是少候选，只看当前计划、只看工作区相对 HEAD 的最终内容；技能开头只运行脚本并遵守 0/1/2 退出，不复制一套手工挑选逻辑。
+- 帮助与 TARGET、未知选项同现时各实现结果不一致 → 1.5 规定 argv 任一位置出现 `-h` 或 `--help` 即输出用法并 exit 0，其余参数不再检查；无帮助时才校验未知选项、多余参数并 exit 1、stdout 空；测试覆盖 `-h`、`VZS-36 --help`、`--help VZS-36` 与 help 同未知选项。
+- `scripts/AGENTS.md` 指向 `SKILL.md` 的 1.5，但 SKILL 没有编号 1.5 的小节或未承载共同契约 → 1.1、1.3、步骤 2 明确要求单列标题为 `### 1.5 计划选择脚本` 小节并写全行为契约；验收 20 核对它存在且与 1.5、测试、AGENTS 一致。
+- 把给维护者的脚本约定写进技能执行规则 → `scripts/AGENTS.md` 只给维护脚本的人看，`SKILL.md` 不引用、不读取、不依赖它；1.1、1.3、1.7、步骤与验收均核对不出现引用。
+- 多种语言实现逐渐分叉，某个实现漏了分支或退出码不同 → 行为契约只以 1.5 为准，用同一套真实 Git 临时仓库用例逐个驱动所有可用实现，比较退出码、成功路径 stdout 与失败 stdout 空、必需的 stderr 语义；帮助文本只按字段核对，不要求跨实现逐字相同；`.bat` 只转发 PowerShell，不再写第五份解析逻辑；只要有可用实现失败就不验收通过，不以 Python 通过代替全部；修改时须按 `scripts/AGENTS.md` 同次更新全部实现、测试与文档。当前本机没有 PowerShell 与 Windows 命令环境，验收不可把未跑当通过。
+- Bash 3.2、Windows PowerShell 5.1 等旧版本缺新语法或编码不兼容 → Bash 不用关联数组 / mapfile 等 4+ 特性，用当前 bash 3.2 实跑；PowerShell 避免 PS7-only 语法，用 UTF-8 BOM 或纯 ASCII 的消息避免 5.1 中文乱码；Windows `.bat` 用 `%~dp0` 绝对定位 `.ps1` 并透传 `%*` 与 `$LASTEXITCODE` 对应的退出码；可用时在对应运行时跑同一测试。
+- Windows 默认执行策略会拦截直接运行的 `.ps1`，且 venv 路径与 POSIX 不同 → README 与验收按平台给出可用调用；Windows 直调 `.ps1` 时加 `-NoProfile -ExecutionPolicy Bypass -File` 或推荐 `.bat`；Python 分别列 `.venv/bin/python` 与 `.venv\Scripts\python.exe`/`python`；测试用 `sys.executable` 与平台参数；本机无 Windows/PowerShell，验收未实机跑就明确记为未验证。
+- 某台机器只有一种可用运行时 → 技能与 README 列出所有入口及调用例子，让执行者选当前可用的一个；任一实现的结果都按 1.5 输出契约解释，不要求安装特定语言；若一个都不可用才说明无法选择并停下，不自行猜计划。
+- README 与 SKILL 漂移、变成第二套规则或写成开发经过 → README 只按 1.6 的四类信息面向使用者概述，流程与退出规则逐项对照 SKILL，并列出五种选择脚本调用；SKILL 是规则来源，README 不新增例外。验收读 SKILL、README 与 `scripts/AGENTS.md` 并核对默认/显式选择、各脚本退出码、只读与通过门槛一致。
+- 后来只改某一个 `select_plan.*`，忘记同步其他语言、测试或文档（或新增实现不更新清单） → 在 `scripts/AGENTS.md` 写死完整触发：修改任一 `select_plan.*`（含行为等价重构）或选择契约、测试、README 的脚本用法，都须同次检查并同步四份独立实现、`.bat` 入口、测试、SKILL 与 README，不得以未改变输出或仅文档修改为由只改一处；写明范围与改动后逐项验证；验收 #19 核对内容和 README 指引；交付与汇报保留它。
+
+## 待确认事项
+
+- 计划内容无待确认。用户此前暂停第 2 轮复核，随后继续要求按 plan-review-loop 评审；第 4 轮对 PLAN-7 的独立评审与复核均返回“需修订”，本版 PLAN-8 按 F4-1..F4-3、A4-1 及用户最新补充逐条核实修订。写入后按流程换两名全新独立评审代理评 PLAN-8；是否开始实现仍等用户另行明确指令。
+- `scripts/AGENTS.md` 的约定按用户澄清放在技能脚本目录，不改仓库根 AGENTS；它只约束后续脚本维护，不改变用户已定的行为契约。
+- 入口按用户给出的最新约定：`/loop-review plan` 默认审核未提交的最新 ticket 计划，多个 ticket 退出，显式指定 ticket 的 plan 不看是否未提交；默认自动选择只覆盖 ticket，里程碑需显式给出计划路径。代码模式仍不包含 PR、提交范围或路径过滤入口。
+- 按用户要求 `plan-review-loop` 不再提供，只剩 `loop-review`；选择脚本提供 Python、Node.js、Bash、PowerShell 与 Windows `.bat` 入口，是否实际运行过某一实现取决于实施时的运行时。

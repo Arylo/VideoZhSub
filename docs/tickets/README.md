@@ -46,6 +46,7 @@
 | [VZS-33](VZS-33/TICKET.md) | ToDo | 未排期 | 无 | 翻译程序单实例运行，重复启动自动排队 |
 | [VZS-34](VZS-34/TICKET.md) | ToDo | 未排期 | 无 | 支持外置翻译机以加快翻译并多机并发翻译 |
 | [VZS-35](VZS-35/TICKET.md) | ToDo | 未排期 | 无 | 本地端从云端获取同步常量（如推送分页） |
+| [VZS-36](VZS-36/TICKET.md) | Ready to Release | 未排期 | [PLAN-21](VZS-36/plan/PLAN-21.md) | 循环评审技能支持计划与代码 |
 
 ## 已发布里程碑
 
